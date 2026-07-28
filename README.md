@@ -21,6 +21,15 @@ npm install
 cp .env.example .env    # fill in SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
 ```
 
+Verify the connection and schema at any time:
+
+```bash
+npm run verify
+```
+
+It checks the env vars, confirms the key is a `service_role` key, confirms both
+tables are reachable, and does a write -> read -> delete round trip.
+
 Apply the schema:
 
 ```bash
@@ -154,6 +163,7 @@ authenticated keys get nothing, and the service role bypasses it by design.
 lib/metrics.ts                    both engines, dependency-free
 lib/supabase.ts                   service-role client + persistence helpers
 scripts/analyze.ts                CLI runner
+scripts/verify-connection.ts      connection + schema round-trip check
 supabase/migrations/0001_init.sql schema
 tests/                            node:test suites
 samples/                          example copy for a quick smoke test

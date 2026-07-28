@@ -38,6 +38,17 @@ psql "$SUPABASE_DB_URL" -f supabase/migrations/0001_init.sql
 supabase db push
 ```
 
+If you are behind an HTTP proxy (a sandboxed CI or cloud dev environment), note
+that Node's built-in `fetch` ignores `HTTPS_PROXY`. Prefix commands with
+`NODE_USE_ENV_PROXY=1` in that case:
+
+```bash
+NODE_USE_ENV_PROXY=1 npm run verify
+```
+
+The symptom without it is a connection error even though `curl` to the same host
+succeeds. Not needed on a normal machine.
+
 `SUPABASE_SERVICE_ROLE_KEY` bypasses Row Level Security. It is CLI/server only —
 never put it in a browser bundle, and never commit `.env`.
 

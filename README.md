@@ -1,18 +1,20 @@
 # CopyMaster
 
-Social media copy review and optimization. This slice ships the two scoring
-engines and the storage layer they write to.
+Social media copy review and optimization: score a draft, rewrite it against
+those scores, repeat until it clears the targets.
 
 - **Component 1 — Readability**: Hemingway-style sentence analysis with a
   Flesch–Kincaid grade level.
 - **Component 2 — AI probability**: lexical diversity + sentence burstiness,
   synthesized into a 0–100 score.
+- **Component 3 — Optimization loop**: up to 6 Claude rewrite passes, each fed
+  the previous draft's metrics and flagged sentences.
 - **Storage**: Supabase (`copies`, `analysis_runs`), written with the service
   role key.
 
-Both engines are pure TypeScript in `lib/metrics.ts` — no LLM calls, no
+Both scoring engines are pure TypeScript in `lib/metrics.ts` — no LLM calls, no
 network, no dependencies. The same input always yields the same numbers, which
-is what makes an iterative rewrite loop measurable.
+is what makes the rewrite loop measurable.
 
 ## Setup
 
@@ -74,8 +76,29 @@ npm run analyze -- --file v2.txt --copy-id <uuid> --iteration 1  # next iteratio
 | `--no-persist` | Skip Supabase entirely |
 | `--json` | Emit the full result as JSON |
 
+### Optimization loop
+
 ```bash
-npm test        # 55 unit tests over both engines and the persistence mapping
+npm run optimize -- --file samples/linkedin-ai.txt --platform linkedin
+npm run optimize -- --text "Your copy here" -p instagram
+cat draft.txt | npm run optimize -- -p facebook --no-persist
+npm run optimize -- -f draft.txt --max-iterations 3 --json
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--text`, `-t` / `--file`, `-f` | Copy to optimize (stdin if neither) |
+| `--platform`, `-p` | `linkedin` \| `instagram` \| `facebook` |
+| `--max-iterations` | Rewrite passes, 0–6 (default `6`) |
+| `--model` | Rewrite model (default `claude-sonnet-5`) |
+| `--effort` | `low` \| `medium` \| `high` \| `xhigh` \| `max` (default `medium`) |
+| `--no-persist` | Run without writing to Supabase |
+| `--json` | Emit the full result as JSON |
+
+Needs `ANTHROPIC_API_KEY` in addition to the Supabase variables.
+
+```bash
+npm test        # 71 unit tests across both engines, persistence, and the loop
 npm run typecheck
 ```
 
@@ -134,6 +157,64 @@ should be read as "how machine-like does this *read*" — useful as a relative
 signal across rewrite iterations of the same copy, not as a verdict on
 authorship.
 
+## Component 3 — Optimization loop
+
+`lib/rewriter.ts`. Per pass: analyze the current draft → persist the run →
+check the exit conditions → if unmet, send the draft plus its metrics to Claude
+for another rewrite.
+
+**Exit conditions**
+
+| | Condition |
+| --- | --- |
+| Primary | grade ≤ 3 **and** AI score < 15 |
+| Secondary | grade ≤ 5 **and** AI score < 20 |
+| Cap | 6 rewrite passes |
+| Fallback | lowest `grade + AI score` across all iterations |
+
+Iteration 0 is the original copy, 1–6 are rewrites, so a full run persists up
+to 7 rows against one `copies` record. The loop persists each draft *before*
+checking the exit conditions, so an interrupted run still leaves a complete
+history. It also skips the rewrite call on the final pass — a draft that would
+never be scored can't win the fallback, so generating it is pure spend.
+
+"Grade is 4 or 5" is read as *above the primary grade, up to and including 5* —
+grades are continuous, so `4.7` has to fall somewhere.
+
+**The prompt.** Each pass sends the current draft, its exact scores, the
+hard/very-hard sentence arrays with the reason each was flagged, and a
+diagnosis naming the dominant problem (grade too high / σ too uniform / TTR too
+low). Platform templates live in `lib/prompts.ts` — LinkedIn hooks and line
+breaks, Instagram spacing and emoji discipline, Facebook conversational
+structure. Rewrites come back through structured outputs (`output_config.format`),
+so the copy arrives separated from the model's commentary; a non-JSON response
+falls back to using the raw text rather than failing the run.
+
+### Two things to know before tuning
+
+**The primary target demands an extreme shape.** With TTR ≈ 0.95, an AI score
+under 15 needs σ (sentence-length standard deviation) above ~8. Copy that
+actually clears it looks like this:
+
+```
+Rain.
+Dark.
+Cold.
+He got out and fixed the strap by hand and then drove on to make his window in good time.
+```
+
+Grade −1.03, AI 11.04 — three one-word sentences against one 20-word sentence.
+That's reachable, and it's recognizably human social copy, but it is a narrow
+target: ordinary well-written prose with 8–12 word sentences lands around AI
+35–45 no matter how good it is. Expect most runs to exhaust the cap and return
+a fallback draft. If that isn't the intent, the σ ceiling (`THRESHOLDS.BURSTINESS_CEILING`)
+is the knob — raising it from 10 makes the burstiness term easier to satisfy.
+
+**The fallback penalty has no floor.** `grade + AI score` treats a negative
+reading grade as free credit, so a two-word fragment can outrank a genuinely
+good draft. It's implemented as specified; clamp the grade at 0 in
+`penaltyScore()` if that bites.
+
 ## Schema
 
 `copies` — one row per submitted piece of copy.
@@ -171,9 +252,13 @@ authenticated keys get nothing, and the service role bypasses it by design.
 ## Layout
 
 ```
-lib/metrics.ts                    both engines, dependency-free
+lib/metrics.ts                    both scoring engines, dependency-free
+lib/targets.ts                    exit conditions + fallback penalty
+lib/prompts.ts                    system prompt + per-platform templates
+lib/rewriter.ts                   the 6-pass optimization loop
 lib/supabase.ts                   service-role client + persistence helpers
-scripts/analyze.ts                CLI runner
+scripts/analyze.ts                metrics-only CLI runner
+scripts/optimize.ts               full optimization loop CLI
 scripts/verify-connection.ts      connection + schema round-trip check
 supabase/migrations/0001_init.sql schema
 tests/                            node:test suites

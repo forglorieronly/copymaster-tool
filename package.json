@@ -9,11 +9,13 @@
   },
   "scripts": {
     "analyze": "tsx scripts/analyze.ts",
+    "optimize": "tsx scripts/optimize.ts",
     "verify": "tsx scripts/verify-connection.ts",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.115.0",
     "@supabase/supabase-js": "^2.45.0",
     "dotenv": "^16.4.5"
   },

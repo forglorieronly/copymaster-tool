@@ -1,0 +1,29 @@
+{
+  "name": "copymaster-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CopyMaster — social media copy review and optimization tool (readability + AI probability engines)",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsx scripts/build-web.ts",
+    "web": "tsx scripts/serve.ts",
+    "analyze": "tsx scripts/analyze.ts",
+    "optimize": "tsx scripts/optimize.ts",
+    "verify": "tsx scripts/verify-connection.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.115.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

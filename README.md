@@ -90,6 +90,39 @@ The same `web/index.html` is publishable as a static page. Published, it has no
 outbound network, so the scorer works and the Improve button is replaced by a
 note explaining how to enable it.
 
+**The loop runs in the browser, not the server.** Each pass is one short
+`POST /api/rewrite`; the page scores the result locally and decides whether to
+go again. This is what keeps every request inside a serverless function's
+execution limit — a whole six-pass loop in one request would time out.
+
+### Deploy to Vercel
+
+```bash
+npm i -g vercel
+vercel            # first run links the project
+vercel --prod
+```
+
+Set these in **Project → Settings → Environment Variables** before the first
+deploy, or the Improve button will report a missing key:
+
+| Variable | Needed for |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | rewriting (required) |
+| `SUPABASE_URL` | saving runs (optional) |
+| `SUPABASE_SERVICE_ROLE_KEY` | saving runs (optional) |
+| `COPYMASTER_MODEL` | overriding the rewrite model (optional) |
+
+`npm run build` writes `public/index.html`; `api/rewrite.ts` and
+`api/health.ts` become the functions. A **404: NOT_FOUND** on deploy means the
+build did not run — check that the build command is `npm run build` and the
+output directory is `public`.
+
+Do not put the Supabase service role key on a public deployment. It bypasses
+Row Level Security, and anyone who can reach the site can drive the API that
+uses it. For anything public-facing, put the site behind Vercel's password
+protection or swap in an anon key with policies written for it.
+
 ### Optimization loop (CLI)
 
 ```bash
@@ -274,6 +307,9 @@ lib/rewriter.ts                   the 6-pass optimization loop
 lib/supabase.ts                   service-role client + persistence helpers
 scripts/analyze.ts                metrics-only CLI runner
 scripts/serve.ts                  local web server (UI + rewrite API)
+scripts/build-web.ts              wraps the page into public/index.html
+lib/rewrite-endpoint.ts           one rewrite pass, shared by both servers
+api/                              Vercel serverless functions
 scripts/optimize.ts               full optimization loop CLI
 scripts/verify-connection.ts      connection + schema round-trip check
 supabase/migrations/0001_init.sql schema

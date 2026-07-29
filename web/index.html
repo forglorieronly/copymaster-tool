@@ -1425,6 +1425,15 @@
   var running = false;
   var passTexts = {};
 
+  /* Same exit conditions as lib/targets.ts. */
+  function verdictFor(result) {
+    var grade = result.readability.readingLevel;
+    var ai = result.aiDetection.aiScore;
+    if (grade <= 3 && ai < 15) return 'primary';
+    if (grade <= 5 && ai < 20) return 'secondary';
+    return 'none';
+  }
+
   function setStatus(message, isError) {
     improveStatus.classList.remove('hidden');
     improveStatus.className = 'improve-status' + (isError ? ' error' : '');
@@ -1484,70 +1493,73 @@
     setStatus('<span class="spinner"></span>Scoring the draft…');
 
     try {
-      var response = await fetch('/api/optimize', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          text: text,
-          platform: platform,
-          maxIterations: Number(passesSelect.value),
-        }),
+      /* The loop runs here, not on the server: one pass per request keeps
+         every call short enough for a serverless function's time limit. */
+      var maxPasses = Number(passesSelect.value);
+      var current = analyzeText(text);
+      var copyId = null;
+      var passes = [];
+
+      var first = {
+        iteration: 0,
+        text: text,
+        readingLevel: current.readability.readingLevel,
+        aiScore: current.aiDetection.aiScore,
+        hard: current.readability.hardSentences.length,
+        veryHard: current.readability.veryHardSentences.length,
+        outcome: verdictFor(current),
+        penalty: current.readability.readingLevel + current.aiDetection.aiScore,
+      };
+      addPass(first);
+      passes.push(first);
+
+      var hit = first.outcome !== 'none' ? first : null;
+      var draft = text;
+      var calls = 0;
+
+      for (var pass = 0; pass < maxPasses && !hit; pass += 1) {
+        setStatus('<span class="spinner"></span>Pass ' + (pass + 1) + ' of ' + maxPasses + '…');
+
+        var response = await fetch('/api/rewrite', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text: draft,
+            platform: platform,
+            iteration: pass,
+            copyId: copyId,
+          }),
+        });
+
+        var payload = await response.json().catch(function () { return {}; });
+        if (!response.ok) {
+          throw new Error(payload.error || 'The server returned ' + response.status + '.');
+        }
+
+        calls += 1;
+        copyId = payload.copyId || copyId;
+        draft = payload.text;
+        addPass(payload);
+        passes.push(payload);
+        if (payload.outcome !== 'none') hit = payload;
+      }
+
+      var best = hit || passes.reduce(function (a, b) {
+        return b.penalty < a.penalty ? b : a;
       });
 
-      if (!response.ok || !response.body) {
-        var problem = await response.json().catch(function () { return {}; });
-        throw new Error(problem.error || 'The server returned ' + response.status + '.');
-      }
+      markBest(best.iteration);
+      input.value = passTexts[best.iteration];
+      render();
 
-      var reader = response.body.getReader();
-      var decoder = new TextDecoder();
-      var buffer = '';
-      var finished = false;
-
-      while (true) {
-        var chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-
-        var lines = buffer.split('\n');
-        buffer = lines.pop();
-
-        for (var i = 0; i < lines.length; i += 1) {
-          if (!lines[i].trim()) continue;
-          var ev = JSON.parse(lines[i]);
-
-          if (ev.type === 'iteration') {
-            addPass(ev);
-            setStatus(
-              '<span class="spinner"></span>' +
-              (ev.iteration === 0
-                ? 'Rewriting…'
-                : 'Pass ' + ev.iteration + ' done. Rewriting…')
-            );
-          } else if (ev.type === 'done') {
-            finished = true;
-            markBest(ev.bestIteration);
-            input.value = passTexts[ev.bestIteration];
-            render();
-
-            var verdict =
-              ev.outcome === 'none'
-                ? 'No target met after ' + ev.modelCalls + ' pass(es). Showing the ' +
-                  'best-scoring draft.'
-                : 'Hit the ' + ev.outcome + ' target on ' +
-                  (ev.bestIteration === 0 ? 'the original' : 'pass ' + ev.bestIteration) + '.';
-
-            setStatus(
-              verdict + ' Click any pass above to load it into the editor.' +
-              (ev.persisted ? ' Saved to Supabase.' : '')
-            );
-          } else if (ev.type === 'error') {
-            throw new Error(ev.message);
-          }
-        }
-      }
-
-      if (!finished) throw new Error('The run ended before it finished.');
+      setStatus(
+        (hit
+          ? 'Hit the ' + hit.outcome + ' target on ' +
+            (hit.iteration === 0 ? 'the original' : 'pass ' + hit.iteration) + '.'
+          : 'No target met after ' + calls + ' pass(es). Showing the best-scoring draft.') +
+        ' Click any pass above to load it into the editor.' +
+        (copyId ? ' Saved to Supabase.' : '')
+      );
     } catch (error) {
       setStatus(error.message || 'Something went wrong.', true);
     } finally {

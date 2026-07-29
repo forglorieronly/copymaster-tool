@@ -2,10 +2,12 @@
 /**
  * Local web server for CopyMaster.
  *
- * Serves web/index.html and exposes the rewrite loop over HTTP so the page's
- * "Improve copy" button has something to call. The published-artifact build of
- * the same page detects that this API is absent and hides the button, so one
- * file works in both places.
+ * Serves web/index.html and exposes one rewrite pass at POST /api/rewrite —
+ * the same handler the Vercel function uses, so local and deployed behave
+ * identically. The browser runs the loop and calls it once per pass.
+ *
+ * The published-artifact build of the same page detects that this API is
+ * absent and hides the Improve button, so one file works everywhere.
  *
  * Usage:
  *   npm run web            # http://localhost:3000
@@ -19,9 +21,10 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import 'dotenv/config';
 
-import { optimizeCopy, DEFAULT_MODEL, type RewriteIteration } from '../lib/rewriter.js';
+import { handleRewrite, type RewriteRequestBody } from '../lib/rewrite-endpoint.js';
+import { DEFAULT_MODEL } from '../lib/rewriter.js';
 import { TARGETS } from '../lib/targets.js';
-import { getSupabaseClient, hasSupabaseCredentials, isPlatform } from '../lib/supabase.js';
+import { hasSupabaseCredentials } from '../lib/supabase.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PAGE = join(here, '..', 'web', 'index.html');
@@ -63,27 +66,10 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** One iteration, trimmed to what the page actually renders. */
-function serializeIteration(it: RewriteIteration): Record<string, unknown> {
-  return {
-    iteration: it.iteration,
-    text: it.text,
-    outcome: it.outcome,
-    penalty: it.penalty,
-    notes: it.notes ?? '',
-    readingLevel: it.analysis.readability.readingLevel,
-    aiScore: it.analysis.aiDetection.aiScore,
-    lexicalDiversity: it.analysis.aiDetection.lexicalDiversity,
-    sentenceStdDev: it.analysis.aiDetection.sentenceStdDev,
-    hard: it.analysis.readability.hardSentences.length,
-    veryHard: it.analysis.readability.veryHardSentences.length,
-  };
-}
-
-async function handleOptimize(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  let payload: { text?: string; platform?: string; maxIterations?: number; persist?: boolean };
+async function handleRewriteRoute(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let body: RewriteRequestBody;
   try {
-    payload = JSON.parse(await readBody(req)) as typeof payload;
+    body = JSON.parse(await readBody(req)) as RewriteRequestBody;
   } catch (error) {
     sendJson(res, 400, {
       error: error instanceof Error ? error.message : 'Could not read the request.',
@@ -91,69 +77,13 @@ async function handleOptimize(req: IncomingMessage, res: ServerResponse): Promis
     return;
   }
 
-  const text = (payload.text ?? '').trim();
-  const platform = (payload.platform ?? 'linkedin').toLowerCase();
-
-  if (!text) {
-    sendJson(res, 400, { error: 'Paste some copy first.' });
-    return;
-  }
-  if (!isPlatform(platform)) {
-    sendJson(res, 400, { error: `Unknown platform "${platform}".` });
-    return;
-  }
-  if (!process.env.ANTHROPIC_API_KEY) {
-    sendJson(res, 503, {
-      error: 'ANTHROPIC_API_KEY is not set. Add it to .env and restart the server.',
-    });
-    return;
-  }
-
-  const requested = Number(payload.maxIterations ?? TARGETS.MAX_ITERATIONS);
-  const maxIterations = Number.isInteger(requested)
-    ? Math.min(Math.max(requested, 0), TARGETS.MAX_ITERATIONS)
-    : TARGETS.MAX_ITERATIONS;
-
-  const persist = payload.persist !== false && hasSupabaseCredentials();
-
-  // Newline-delimited JSON so each pass reaches the page as it completes,
-  // rather than the browser waiting out the whole loop in silence.
-  res.writeHead(200, {
-    'content-type': 'application/x-ndjson; charset=utf-8',
-    'cache-control': 'no-store',
-    'x-accel-buffering': 'no',
-  });
-
-  const write = (event: Record<string, unknown>): void => {
-    res.write(`${JSON.stringify(event)}\n`);
-  };
-
   try {
-    const result = await optimizeCopy({
-      text,
-      platform,
-      maxIterations,
-      persist,
-      supabase: persist ? getSupabaseClient() : undefined,
-      onIteration: (it) => write({ type: 'iteration', ...serializeIteration(it) }),
-    });
-
-    write({
-      type: 'done',
-      outcome: result.outcome,
-      exhausted: result.exhausted,
-      modelCalls: result.modelCalls,
-      copyId: result.copyId,
-      bestIteration: result.best.iteration,
-      persisted: persist,
-    });
+    const result = await handleRewrite(body);
+    sendJson(res, result.status, result.body);
   } catch (error) {
-    write({
-      type: 'error',
-      message: error instanceof Error ? error.message : String(error),
+    sendJson(res, 500, {
+      error: error instanceof Error ? error.message : 'The rewrite failed.',
     });
-  } finally {
-    res.end();
   }
 }
 
@@ -189,8 +119,8 @@ const server = createServer((req, res) => {
     return;
   }
 
-  if (req.method === 'POST' && url === '/api/optimize') {
-    void handleOptimize(req, res);
+  if (req.method === 'POST' && url === '/api/rewrite') {
+    void handleRewriteRoute(req, res);
     return;
   }
 

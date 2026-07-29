@@ -8,6 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "build": "tsx scripts/build-web.ts",
     "web": "tsx scripts/serve.ts",
     "analyze": "tsx scripts/analyze.ts",
     "optimize": "tsx scripts/optimize.ts",

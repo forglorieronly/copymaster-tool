@@ -76,7 +76,21 @@ npm run analyze -- --file v2.txt --copy-id <uuid> --iteration 1  # next iteratio
 | `--no-persist` | Skip Supabase entirely |
 | `--json` | Emit the full result as JSON |
 
-### Optimization loop
+### Web UI
+
+```bash
+npm run web      # then open http://localhost:3000
+```
+
+Paste a draft: hard sentences highlight as you type and both scores update
+live. **Improve copy** runs the full rewrite loop, streaming each pass into the
+panel as it lands — click any pass to load it back into the editor.
+
+The same `web/index.html` is publishable as a static page. Published, it has no
+outbound network, so the scorer works and the Improve button is replaced by a
+note explaining how to enable it.
+
+### Optimization loop (CLI)
 
 ```bash
 npm run optimize -- --file samples/linkedin-ai.txt --platform linkedin
@@ -98,7 +112,8 @@ npm run optimize -- -f draft.txt --max-iterations 3 --json
 Needs `ANTHROPIC_API_KEY` in addition to the Supabase variables.
 
 ```bash
-npm test        # 71 unit tests across both engines, persistence, and the loop
+npm test        # 89 unit tests; includes a parity check between web/index.html
+                # and lib/metrics.ts so the UI and CLI cannot drift
 npm run typecheck
 ```
 
@@ -258,9 +273,11 @@ lib/prompts.ts                    system prompt + per-platform templates
 lib/rewriter.ts                   the 6-pass optimization loop
 lib/supabase.ts                   service-role client + persistence helpers
 scripts/analyze.ts                metrics-only CLI runner
+scripts/serve.ts                  local web server (UI + rewrite API)
 scripts/optimize.ts               full optimization loop CLI
 scripts/verify-connection.ts      connection + schema round-trip check
 supabase/migrations/0001_init.sql schema
 tests/                            node:test suites
 samples/                          example copy for a quick smoke test
+web/index.html                    browser UI, self-contained
 ```

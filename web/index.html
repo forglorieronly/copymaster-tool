@@ -213,9 +213,10 @@
 
   .panel-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 12px 16px;
     border-bottom: 1px solid var(--border);
   }
@@ -246,6 +247,38 @@
     border-color: var(--border-strong);
     color: var(--ink);
   }
+
+  /* Test-case presets. They sit in the panel head, so they stay quieter than
+     the platform switcher above and wrap rather than squeeze on narrow screens. */
+  .samples {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+
+  .samples-label {
+    font-family: var(--font-display);
+    font-size: 0.6875rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+
+  .samples .ghost {
+    padding: 4px 9px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 0.75rem;
+  }
+
+  /* The two that prove the point get marked: one is the failure the old scoring
+     rewarded, the other is the target. */
+  .samples .ghost[data-sample="shredded"] { border-color: var(--hard); color: var(--hard); }
+  .samples .ghost[data-sample="human"] { border-color: var(--ok); color: var(--ok); }
+  .samples .ghost[data-sample="shredded"]:hover { background: var(--hard-soft); }
+  .samples .ghost[data-sample="human"]:hover { background: var(--accent-soft); }
 
   /* ---------------------------------------------------------------------
      Editor with highlight overlay
@@ -864,7 +897,15 @@
     <section class="panel">
       <div class="panel-head">
         <h2 class="panel-title">Draft</h2>
-        <button type="button" class="ghost" id="load-sample">Load sample</button>
+        <div class="samples">
+          <span class="samples-label">Try</span>
+          <button type="button" class="ghost" data-sample="corporate">Corporate slop</button>
+          <button type="button" class="ghost" data-sample="transitions">Moreover&hellip;</button>
+          <button type="button" class="ghost" data-sample="negation">Not X, but Y</button>
+          <button type="button" class="ghost" data-sample="bullets">Bold: colon</button>
+          <button type="button" class="ghost" data-sample="shredded">Shredded</button>
+          <button type="button" class="ghost" data-sample="human">Human</button>
+        </div>
       </div>
       <div class="editor">
         <div id="marks" class="editor-layer" aria-hidden="true"></div>
@@ -1068,11 +1109,48 @@
     facebook: { name: 'Facebook', limit: 63206, cutoff: 480, cutoffLabel: 'before "see more"' },
   };
 
-  var SAMPLE =
-    'We are thrilled to announce that our organization is committed to delivering exceptional value to our clients. ' +
-    'Our dedicated team leverages innovative solutions to optimize operational efficiency across the transportation sector. ' +
-    'We believe that collaboration drives success and that success drives collaboration. ' +
-    'Our commitment to excellence remains unwavering in an ever-evolving industry landscape.';
+  /* The same fixtures the calibration test uses, so what the page shows here is
+     what `npm test` asserts. Each one isolates a different tell. */
+  var SAMPLES = {
+    corporate:
+      'We are thrilled to announce that our organization is committed to delivering exceptional value to our clients. ' +
+      'Our dedicated team leverages innovative solutions to optimize operational efficiency across the transportation sector. ' +
+      'We believe that collaboration drives success and that success drives collaboration. ' +
+      'Our commitment to excellence remains unwavering in an ever-evolving industry landscape.',
+
+    transitions:
+      'Our team reviewed the quarterly numbers last week.\n\n' +
+      'Moreover, the results demonstrate a clear shift in customer behaviour across the segment.\n\n' +
+      'Furthermore, this underscores the need for a revised approach to how we allocate resources.\n\n' +
+      'Additionally, we believe collaboration remains the foundation of sustainable growth.',
+
+    negation:
+      'Driving for us is not just a job, but a career worth building.\n\n' +
+      "It isn't about the mileage, it's about the people you meet along the route.\n\n" +
+      'Instead of chasing volume, we chose to invest in the relationships that last.\n\n' +
+      'Not the pay, not the hours, or the equipment — but the culture.',
+
+    bullets:
+      'Here is what we learned this quarter:\n\n' +
+      '- **Clarity**: Ensure every dispatch note is clear and concise.\n' +
+      '- **Alignment**: Make sure all stakeholders are on the same page.\n' +
+      '- **Execution**: Focus on actionable next steps that drive results.\n\n' +
+      'Ultimately, the goal is to build a more resilient and agile organisation.',
+
+    /* Low grade, low AI score, and still bad — this is what the old scoring
+       rewarded and what the stub rule now catches. */
+    shredded:
+      'Rain.\nDark.\nCold.\nHe got out and fixed the strap by hand and then drove on to make his window in good time.',
+
+    human:
+      'Marek has driven for us for nine years.\n\n' +
+      'Last Tuesday he lost a tarp strap outside Lyon. Rain, dark, forty minutes on the shoulder. ' +
+      'He fixed it himself and still made the window.\n\n' +
+      'We asked what kept him here that long. He said the dispatcher answers the phone at 2am.\n\n' +
+      "That's it. That's the whole retention strategy."
+  };
+
+  var SAMPLE = SAMPLES.corporate;
 
   var input = document.getElementById('input');
   var marks = document.getElementById('marks');
@@ -1332,10 +1410,12 @@
     marks.scrollLeft = input.scrollLeft;
   });
 
-  document.getElementById('load-sample').addEventListener('click', function () {
-    input.value = SAMPLE;
-    render();
-    input.focus();
+  Array.prototype.slice.call(document.querySelectorAll('[data-sample]')).forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      input.value = SAMPLES[btn.dataset.sample];
+      render();
+      input.scrollTop = 0;
+    });
   });
 
   Array.prototype.slice.call(document.querySelectorAll('.platforms button')).forEach(function (btn) {

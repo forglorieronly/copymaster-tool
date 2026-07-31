@@ -6,14 +6,26 @@
  * is what makes the iterative optimization loop measurable.
  *
  * Component 1: Hemingway-style readability (Flesch–Kincaid grade + hardness).
- * Component 2: Algorithmic AI probability detection (TTR + burstiness proxy).
+ * Component 2: AI-likeness, built on the detectors in signals.ts.
+ *
+ * The two components measure genuinely different things. Readability asks how
+ * hard the copy is to read; AI-likeness asks whether a machine wrote it. Copy
+ * can be effortless to read and still be obvious slop, which is why the AI
+ * score is dominated by phrasing and substance rather than by sentence length.
  */
+
+import { detectSignals, type SignalResult } from './signals.js';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-export type SentenceHardness = 'ok' | 'hard' | 'very_hard';
+/**
+ * `too_short` is a defect in its own right, not a mild form of `ok`. Copy made
+ * of stubs is unreadable in a different direction from copy made of thickets,
+ * and the rewrite loop has to be able to tell the two apart.
+ */
+export type SentenceHardness = 'ok' | 'too_short' | 'hard' | 'very_hard';
 
 export interface SentenceStat {
   /** 0-based position of the sentence within the text. */
@@ -39,22 +51,50 @@ export interface ReadabilityResult {
   syllablesPerWord: number;
   /** Flesch–Kincaid Grade Level. */
   readingLevel: number;
+  /** Median words per sentence — robust to one runaway sentence. */
+  medianWordsPerSentence: number;
+  /** Share of sentences below MIN_SENTENCE_WORDS. 0–1. */
+  fragmentRatio: number;
   sentenceStats: SentenceStat[];
   hardSentences: SentenceStat[];
   veryHardSentences: SentenceStat[];
+  /** Stubs that need joining back into full sentences. */
+  shortSentences: SentenceStat[];
+}
+
+/** The four components of the AI score, each normalized 0–1 before weighting. */
+export interface AiComponents {
+  /** Weighted slop-lexicon load. */
+  slop: number;
+  /** Weighted structural-pattern load. */
+  structure: number;
+  /** Abstract claims with no specifics behind them. */
+  vagueness: number;
+  /** Metronomic sentence rhythm. */
+  rhythm: number;
 }
 
 export interface AiDetectionResult {
-  /** Type-Token Ratio: unique words / total words. */
+  /** 0–100. Higher means more machine-like. */
+  aiScore: number;
+  components: AiComponents;
+  /** Every detector hit, for display and for the rewrite prompt. */
+  signals: SignalResult;
+  /**
+   * Type-Token Ratio: unique words / total words.
+   *
+   * Reported for continuity, but deliberately **not** part of the score. See
+   * detectAiProbability for why.
+   */
   lexicalDiversity: number;
   /** Population standard deviation (σ) of words-per-sentence. */
   sentenceStdDev: number;
   /** Population variance (σ²) of words-per-sentence. */
   sentenceVariance: number;
-  /** Words-per-sentence series the burstiness proxy was computed from. */
+  /** σ / mean — the length-invariant form the rhythm component uses. */
+  coefficientOfVariation: number;
+  /** Words-per-sentence series the rhythm signal was computed from. */
   wordsPerSentence: number[];
-  /** 0–100. Higher means more machine-like. */
-  aiScore: number;
 }
 
 export interface AnalysisResult {
@@ -82,8 +122,40 @@ export const THRESHOLDS = {
    * deliberate rhythm, not a comprehension problem.
    */
   VERY_HARD_CLAUSE_MIN_WORDS: 12,
-  /** Burstiness normalization ceiling: σ at or above this reads fully human. */
-  BURSTINESS_CEILING: 10,
+  /**
+   * Below this a sentence is a stub, not a sentence. Openers and closers are
+   * exempt — a short first or last line is a deliberate human move.
+   */
+  MIN_SENTENCE_WORDS: 5,
+  /** The comfortable middle: full sentences built from plain words. */
+  IDEAL_WORDS_LOW: 10,
+  IDEAL_WORDS_HIGH: 16,
+  /** Share of stub sentences above which copy reads as shredded. */
+  MAX_FRAGMENT_RATIO: 0.25,
+  /**
+   * Rhythm ceiling, expressed as a coefficient of variation (σ / mean) so it
+   * does not change meaning when sentences get uniformly longer or shorter.
+   * Natural speech sits around 0.5–0.7.
+   */
+  CV_CEILING: 0.6,
+  /**
+   * Sentence lengths are clamped up to this before the rhythm series is built,
+   * so a wall of one-word lines cannot manufacture variance.
+   */
+  RHYTHM_MIN_WORDS: 3,
+  /** Saturation points: weighted load per 100 words that scores a full 1.0. */
+  SLOP_SATURATION: 6,
+  PATTERN_SATURATION: 5,
+  /** Concrete tokens per 100 words at which copy counts as fully specific. */
+  CONCRETE_TARGET: 4,
+} as const;
+
+/** Relative weights of the four AI-score components. Must sum to 1. */
+export const AI_WEIGHTS = {
+  slop: 0.35,
+  structure: 0.3,
+  vagueness: 0.2,
+  rhythm: 0.15,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -101,15 +173,27 @@ const ABBREVIATIONS = new Set([
 
 const WORD_RE = /[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*/g;
 
+export interface SplitOptions {
+  /**
+   * Treat a hard line break as a sentence boundary. Default true.
+   *
+   * Social copy is written in stacked one-line fragments that carry no
+   * punctuation, so readability has to see those as separate sentences. The
+   * rhythm signal must not: otherwise pressing Enter changes the score without
+   * changing a word, and the loop learns to reformat instead of rewrite.
+   */
+  lineBreaksAsBoundaries?: boolean;
+}
+
 /**
  * Split text into sentences.
  *
- * Terminators are `.`, `!`, `?`, `…` and hard line breaks — line breaks matter
- * because social copy is written in stacked one-line fragments that carry no
- * punctuation at all. Abbreviations, decimal numbers and ellipses are guarded
- * against so "Dr. Smith raised $1.5M." stays one sentence.
+ * Terminators are `.`, `!`, `?`, `…` and — unless disabled — hard line breaks.
+ * Abbreviations, decimal numbers and ellipses are guarded against so
+ * "Dr. Smith raised $1.5M." stays one sentence.
  */
-export function splitSentences(text: string): string[] {
+export function splitSentences(text: string, options: SplitOptions = {}): string[] {
+  const { lineBreaksAsBoundaries = true } = options;
   const normalized = text.replace(/\r\n?/g, '\n');
   const sentences: string[] = [];
   let buffer = '';
@@ -126,7 +210,7 @@ export function splitSentences(text: string): string[] {
     buffer += char;
 
     if (char === '\n') {
-      push();
+      if (lineBreaksAsBoundaries) push();
       continue;
     }
 
@@ -245,8 +329,15 @@ export function countClauseMarkers(sentence: string): number {
   return punctuation + conjunctions;
 }
 
-/** Classify one sentence as ok / hard / very hard, with the reasons why. */
-export function analyzeSentence(sentence: string, index: number): SentenceStat {
+/**
+ * Classify one sentence, with the reasons why.
+ *
+ * `isEdge` marks the first and last sentence of the copy, which are exempt from
+ * the too-short rule: opening on a short line and closing on one are both
+ * deliberate human moves, and flagging them would push the rewriter toward
+ * padding them out.
+ */
+export function analyzeSentence(sentence: string, index: number, isEdge = false): SentenceStat {
   const words = tokenizeWords(sentence);
   const wordCount = words.length;
   const syllableCount = words.reduce((sum, w) => sum + countSyllables(w), 0);
@@ -274,6 +365,9 @@ export function analyzeSentence(sentence: string, index: number): SentenceStat {
     reasons.push(
       `${syllablesPerWord.toFixed(2)} syllables per word (>= ${THRESHOLDS.HARD_SYLLABLES_PER_WORD})`,
     );
+  } else if (!isEdge && wordCount < THRESHOLDS.MIN_SENTENCE_WORDS) {
+    hardness = 'too_short';
+    reasons.push(`${wordCount} words (< ${THRESHOLDS.MIN_SENTENCE_WORDS}) — a stub, not a sentence`);
   }
 
   // A long sentence that is *also* syllable-heavy gets the extra note.
@@ -305,7 +399,9 @@ export function analyzeSentence(sentence: string, index: number): SentenceStat {
  */
 export function analyzeReadability(text: string): ReadabilityResult {
   const sentences = splitSentences(text);
-  const sentenceStats = sentences.map(analyzeSentence);
+  const sentenceStats = sentences.map((sentence, i) =>
+    analyzeSentence(sentence, i, i === 0 || i === sentences.length - 1),
+  );
 
   const words = sentenceStats.reduce((sum, s) => sum + s.wordCount, 0);
   const syllables = sentenceStats.reduce((sum, s) => sum + s.syllableCount, 0);
@@ -319,6 +415,11 @@ export function analyzeReadability(text: string): ReadabilityResult {
       ? 0
       : 0.39 * wordsPerSentence + 11.8 * syllablesPerWord - 15.59;
 
+  // Counted over every sentence, edges included: the edge exemption keeps the
+  // rewriter from padding a deliberate opener, but a piece that is *all* stubs
+  // is still shredded and the ratio has to say so.
+  const stubs = sentenceStats.filter((s) => s.wordCount < THRESHOLDS.MIN_SENTENCE_WORDS).length;
+
   return {
     words,
     sentences: sentenceCount,
@@ -326,9 +427,12 @@ export function analyzeReadability(text: string): ReadabilityResult {
     wordsPerSentence: round(wordsPerSentence, 4),
     syllablesPerWord: round(syllablesPerWord, 4),
     readingLevel: round(readingLevel, 2),
+    medianWordsPerSentence: median(sentenceStats.map((s) => s.wordCount)),
+    fragmentRatio: sentenceCount === 0 ? 0 : round(stubs / sentenceCount, 4),
     sentenceStats,
     hardSentences: sentenceStats.filter((s) => s.hardness === 'hard'),
     veryHardSentences: sentenceStats.filter((s) => s.hardness === 'very_hard'),
+    shortSentences: sentenceStats.filter((s) => s.hardness === 'too_short'),
   };
 }
 
@@ -336,7 +440,12 @@ export function analyzeReadability(text: string): ReadabilityResult {
 // Component 2 — AI probability detection
 // ---------------------------------------------------------------------------
 
-/** Signal A — Type-Token Ratio. Case-insensitive; 0 for empty text. */
+/**
+ * Type-Token Ratio. Case-insensitive; 0 for empty text.
+ *
+ * Reported as a diagnostic only — it is not part of the AI score. See
+ * detectAiProbability for why.
+ */
 export function typeTokenRatio(text: string): number {
   const words = tokenizeWords(text).map((w) => w.toLowerCase());
   if (words.length === 0) return 0;
@@ -352,33 +461,92 @@ export function standardDeviation(values: number[]): number {
 }
 
 /**
- * Component 2 — algorithmic AI probability detector.
+ * Component 2 — AI-likeness.
  *
- *   AI_Score = 100 * [ 0.5 * (1 - TTR) + 0.5 * (1 - min(1, σ / 10)) ]
+ *   AI_Score = 100 * [ 0.35*slop + 0.30*structure + 0.20*vagueness + 0.15*rhythm ]
  *
- * Signal A punishes repetitive vocabulary; Signal B punishes metronomic
- * sentence rhythm (low burstiness). Both push the score up toward 100.
+ * The weights put four fifths of the score on *what the copy says and how it
+ * phrases things*, and only one fifth on rhythm. That ordering is the point:
+ * the tells that give AI away are phrases nobody says out loud, shapes nobody
+ * reaches for naturally, and claims with nothing behind them. Sentence rhythm
+ * is a weak, easily-gamed hint by comparison.
+ *
+ * Two deliberate omissions:
+ *
+ *   - **Type-token ratio is not in the score.** Punishing every reused word
+ *     pushes a rewriter toward elegant variation (driver → operator →
+ *     professional behind the wheel), which is itself an AI tell, and it
+ *     penalizes deliberate repetition, which is a human device. Repeated
+ *     *phrases* carry the signal instead, via `signals.repeatedNgrams`. TTR is
+ *     still reported as a diagnostic.
+ *
+ *   - **Rhythm uses the coefficient of variation over punctuation-only
+ *     splits**, with short sentences clamped up before the series is built. Raw
+ *     σ over line-split text rewarded pressing Enter and stacking one-word
+ *     lines, neither of which makes copy sound more human.
  */
 export function detectAiProbability(text: string): AiDetectionResult {
-  const sentences = splitSentences(text);
-  const wordsPerSentence = sentences.map((s) => tokenizeWords(s).length);
+  const signals = detectSignals(text);
 
-  const lexicalDiversity = typeTokenRatio(text);
-  const stdDev = standardDeviation(wordsPerSentence);
-  const variance = stdDev ** 2;
+  // Rhythm is measured over real sentences, not formatting.
+  const sentences = splitSentences(text, { lineBreaksAsBoundaries: false });
+  const wordsPerSentence = sentences.map((s) => tokenizeWords(s).length);
+  const rhythmSeries = wordsPerSentence.map((n) => Math.max(THRESHOLDS.RHYTHM_MIN_WORDS, n));
+
+  const stdDev = standardDeviation(rhythmSeries);
+  const mean = rhythmSeries.length
+    ? rhythmSeries.reduce((a, b) => a + b, 0) / rhythmSeries.length
+    : 0;
+  const cv = mean > 0 ? stdDev / mean : 0;
+
+  // A single sentence has no rhythm to measure; scoring it as maximally
+  // metronomic would punish a one-line post for being one line.
+  const rhythm = rhythmSeries.length < 2 ? 0 : 1 - Math.min(1, cv / THRESHOLDS.CV_CEILING);
+
+  const components: AiComponents = {
+    slop: Math.min(1, signals.slopDensity / THRESHOLDS.SLOP_SATURATION),
+    structure: Math.min(1, signals.patternDensity / THRESHOLDS.PATTERN_SATURATION),
+    vagueness: vaguenessScore(signals),
+    rhythm,
+  };
 
   const aiScore =
     100 *
-    (0.5 * (1 - lexicalDiversity) +
-      0.5 * (1 - Math.min(1, stdDev / THRESHOLDS.BURSTINESS_CEILING)));
+    (AI_WEIGHTS.slop * components.slop +
+      AI_WEIGHTS.structure * components.structure +
+      AI_WEIGHTS.vagueness * components.vagueness +
+      AI_WEIGHTS.rhythm * components.rhythm);
+
+  const ttrSentences = splitSentences(text);
 
   return {
-    lexicalDiversity: round(lexicalDiversity, 4),
-    sentenceStdDev: round(stdDev, 4),
-    sentenceVariance: round(variance, 4),
-    wordsPerSentence,
     aiScore: round(clamp(aiScore, 0, 100), 2),
+    components: {
+      slop: round(components.slop, 4),
+      structure: round(components.structure, 4),
+      vagueness: round(components.vagueness, 4),
+      rhythm: round(components.rhythm, 4),
+    },
+    signals,
+    lexicalDiversity: round(typeTokenRatio(text), 4),
+    sentenceStdDev: round(stdDev, 4),
+    sentenceVariance: round(stdDev ** 2, 4),
+    coefficientOfVariation: round(cv, 4),
+    wordsPerSentence: ttrSentences.map((s) => tokenizeWords(s).length),
   };
+}
+
+/**
+ * How much of the copy makes claims with nothing behind it.
+ *
+ * Two halves, averaged: the share of sentences that say nothing, and how far
+ * the copy falls short of a normal density of specifics. A piece can pass the
+ * first test sentence by sentence and still be short on names, numbers and
+ * dates overall.
+ */
+function vaguenessScore(signals: SignalResult): number {
+  const specificity = Math.min(1, signals.concreteDensity / THRESHOLDS.CONCRETE_TARGET);
+  return clamp(0.5 * signals.vagueRatio + 0.5 * (1 - specificity), 0, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -406,4 +574,14 @@ export function round(value: number, decimals: number): number {
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/** Median of a numeric series. 0 for an empty one. */
+export function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2
+    : (sorted[mid] as number);
 }

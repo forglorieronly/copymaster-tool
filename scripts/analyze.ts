@@ -16,7 +16,14 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import 'dotenv/config';
 
-import { analyzeText, THRESHOLDS, type AnalysisResult, type SentenceStat } from '../lib/metrics.js';
+import {
+  AI_WEIGHTS,
+  analyzeText,
+  THRESHOLDS,
+  type AnalysisResult,
+  type SentenceStat,
+} from '../lib/metrics.js';
+import { evaluateTargets, isShredded, penaltyScore, TARGETS } from '../lib/targets.js';
 import {
   hasSupabaseCredentials,
   isPlatform,
@@ -151,17 +158,65 @@ function truncate(text: string, max = 90): string {
 }
 
 function readingLevelLabel(grade: number): string {
-  if (grade <= 6) return 'very easy — ideal for social';
-  if (grade <= 9) return 'easy — good for social';
+  if (grade <= TARGETS.GRADE_CEILING) return 'plain English — on target';
+  if (grade <= TARGETS.SECONDARY_GRADE_CEILING) return 'acceptable — secondary target';
   if (grade <= 12) return 'moderate — tighten for social';
   return 'difficult — rewrite recommended';
 }
 
 function aiScoreLabel(score: number): string {
-  if (score < 40) return 'reads human';
-  if (score < 60) return 'mixed signals';
-  if (score < 75) return 'likely AI-assisted';
+  if (score < TARGETS.PRIMARY_AI_SCORE) return 'reads human';
+  if (score < TARGETS.SECONDARY_AI_SCORE) return 'acceptable — secondary target';
+  if (score < 60) return 'leaning machine-like';
   return 'strongly machine-like';
+}
+
+/** A bar for one AI component. Full means the component is fully spent. */
+function componentBar(label: string, value: number, weight: number): string {
+  const filled = Math.round(value * 20);
+  const bar = '█'.repeat(filled) + '·'.repeat(20 - filled);
+  return `  ${label.padEnd(11)}: ${bar} ${String(Math.round(value * 100)).padStart(3)}%  ${dim(`(weight ${Math.round(weight * 100)}%)`)}`;
+}
+
+/** Everything the detectors flagged, quoted so it can be acted on. */
+function printFindings(analysis: AnalysisResult): void {
+  const { signals } = analysis.aiDetection;
+  const short = analysis.readability.shortSentences;
+
+  if (signals.slopHits.length > 0) {
+    console.log(bold(`\nFlagged phrases (${signals.slopHits.length})`));
+    const seen = new Set<string>();
+    for (const hit of signals.slopHits) {
+      const key = hit.text.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      console.log(`  "${hit.text}"  ${dim(`→ ${hit.suggestion}`)}`);
+    }
+  }
+
+  if (signals.patternHits.length > 0) {
+    console.log(bold(`\nFlagged patterns (${signals.patternHits.length})`));
+    for (const hit of signals.patternHits) {
+      console.log(`  [${hit.kind}] ${truncate(hit.text)}`);
+      console.log(dim(`      → ${hit.suggestion}`));
+    }
+  }
+
+  if (signals.vagueSentences.length > 0) {
+    console.log(bold(`\nSentences that say nothing (${signals.vagueSentences.length})`));
+    for (const s of signals.vagueSentences) {
+      console.log(`  [${s.index}] ${truncate(s.text)}`);
+    }
+    console.log(dim('      → add a name, a number or a date, or cut the claim'));
+  }
+
+  if (short.length > 0) {
+    console.log(bold(`\nStubs, not sentences (${short.length})`));
+    for (const s of short) {
+      console.log(`  [${s.index}] ${truncate(s.text)} ${dim(`(${s.wordCount} words)`)}`);
+    }
+    console.log(dim('      → join these back into full sentences'));
+  }
 }
 
 function printSentences(title: string, sentences: SentenceStat[]): void {
@@ -186,26 +241,39 @@ function printReport(analysis: AnalysisResult, platform: Platform): void {
   console.log(`  Words                : ${r.words}`);
   console.log(`  Sentences            : ${r.sentences}`);
   console.log(`  Syllables            : ${r.syllables}`);
-  console.log(`  Words / sentence     : ${r.wordsPerSentence.toFixed(2)}`);
+  console.log(`  Words / sentence     : ${r.wordsPerSentence.toFixed(2)} ${dim(`(median ${r.medianWordsPerSentence})`)}`);
   console.log(`  Syllables / word     : ${r.syllablesPerWord.toFixed(2)}`);
   console.log(
-    `  ${bold('Reading level')}        : ${r.readingLevel.toFixed(2)} ${dim(`(${readingLevelLabel(r.readingLevel)})`)}`,
+    `  Stub sentences       : ${Math.round(r.fragmentRatio * 100)}% ${dim(`(under ${THRESHOLDS.MIN_SENTENCE_WORDS} words; cap ${Math.round(THRESHOLDS.MAX_FRAGMENT_RATIO * 100)}%)`)}`,
   );
+  console.log(
+    `  ${bold('Reading level')}        : ${r.readingLevel.toFixed(2)} ${dim(`(${readingLevelLabel(r.readingLevel)}; band ${TARGETS.GRADE_FLOOR}-${TARGETS.GRADE_CEILING})`)}`,
+  );
+  if (isShredded(analysis)) {
+    console.log(
+      `  ${bold('Warning')}              : the copy is chopped into stubs. A low grade won this way is not a win.`,
+    );
+  }
 
   printSentences('Hard sentences', r.hardSentences);
   printSentences('Very hard sentences', r.veryHardSentences);
 
-  console.log(bold('\nComponent 2 — AI probability'));
+  console.log(bold('\nComponent 2 — AI-likeness'));
+  console.log(componentBar('Phrasing', ai.components.slop, AI_WEIGHTS.slop));
+  console.log(componentBar('Structure', ai.components.structure, AI_WEIGHTS.structure));
+  console.log(componentBar('Vagueness', ai.components.vagueness, AI_WEIGHTS.vagueness));
+  console.log(componentBar('Rhythm', ai.components.rhythm, AI_WEIGHTS.rhythm));
   console.log(
-    `  Lexical diversity    : ${ai.lexicalDiversity.toFixed(4)} ${dim('(TTR — unique / total words)')}`,
+    `  Specifics            : ${ai.signals.concreteDensity.toFixed(1)} ${dim('per 100 words (names, numbers, dates)')}`,
   );
   console.log(
-    `  Sentence σ           : ${ai.sentenceStdDev.toFixed(4)} ${dim(`(burstiness proxy, ceiling ${THRESHOLDS.BURSTINESS_CEILING})`)}`,
+    `  ${bold('AI score')}             : ${ai.aiScore.toFixed(2)} / 100 ${dim(`(${aiScoreLabel(ai.aiScore)}; target under ${TARGETS.PRIMARY_AI_SCORE})`)}`,
   );
-  console.log(`  Sentence σ²          : ${ai.sentenceVariance.toFixed(4)}`);
-  console.log(`  Words per sentence   : [${ai.wordsPerSentence.join(', ')}]`);
+
+  printFindings(analysis);
+
   console.log(
-    `  ${bold('AI score')}             : ${ai.aiScore.toFixed(2)} / 100 ${dim(`(${aiScoreLabel(ai.aiScore)})`)}`,
+    `\n${bold('Verdict')}: ${evaluateTargets(analysis)} ${dim(`(penalty ${penaltyScore(analysis).toFixed(2)}, lower is better)`)}`,
   );
 }
 

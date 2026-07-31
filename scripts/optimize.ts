@@ -18,6 +18,7 @@ import process from 'node:process';
 import 'dotenv/config';
 
 import { optimizeCopy, DEFAULT_EFFORT, DEFAULT_MODEL, type RewriteIteration } from '../lib/rewriter.js';
+import { THRESHOLDS } from '../lib/metrics.js';
 import { TARGETS } from '../lib/targets.js';
 import {
   getSupabaseClient,
@@ -59,9 +60,10 @@ Options:
   --json                   Emit the full result as JSON.
   -h, --help               Show this help.
 
-Targets:
-  Primary   — grade <= ${TARGETS.PRIMARY_GRADE} AND AI score < ${TARGETS.PRIMARY_AI_SCORE}
-  Secondary — grade <= ${TARGETS.SECONDARY_GRADE_MAX} AND AI score < ${TARGETS.SECONDARY_AI_SCORE}
+Targets (all three conditions, not just the two numbers):
+  Primary   — grade <= ${TARGETS.GRADE_CEILING} AND AI score < ${TARGETS.PRIMARY_AI_SCORE}
+  Secondary — grade <= ${TARGETS.SECONDARY_GRADE_CEILING} AND AI score < ${TARGETS.SECONDARY_AI_SCORE}
+  Both      — no more than ${Math.round(THRESHOLDS.MAX_FRAGMENT_RATIO * 100)}% of sentences under ${THRESHOLDS.MIN_SENTENCE_WORDS} words
 
 Environment:
   ANTHROPIC_API_KEY                              (required)
@@ -177,8 +179,9 @@ function iterationRow(it: RewriteIteration): string {
     `  ${label.padEnd(9)} ` +
     `grade ${pad(r.readingLevel.toFixed(2), 6)}   ` +
     `ai ${pad(ai.aiScore.toFixed(2), 6)}   ` +
-    `ttr ${ai.lexicalDiversity.toFixed(3)}   ` +
-    `sigma ${pad(ai.sentenceStdDev.toFixed(2), 5)}   ` +
+    `slop ${pad(String(ai.signals.slopHits.length), 2)}   ` +
+    `vague ${pad(String(ai.signals.vagueSentences.length), 2)}   ` +
+    `stubs ${pad(Math.round(r.fragmentRatio * 100) + '%', 4)}   ` +
     `hard ${r.hardSentences.length}/${r.veryHardSentences.length}   ` +
     `penalty ${pad(it.penalty.toFixed(2), 6)}${flag}`
   );
@@ -227,8 +230,11 @@ async function main(): Promise<void> {
   if (!options.json) {
     console.log(bold('\n=== CopyMaster optimization ==='));
     console.log(`Platform: ${options.platform}   Model: ${options.model}   Effort: ${options.effort}`);
-    console.log(dim(`Targets: grade <= ${TARGETS.PRIMARY_GRADE} & ai < ${TARGETS.PRIMARY_AI_SCORE}, `) +
-      dim(`or grade <= ${TARGETS.SECONDARY_GRADE_MAX} & ai < ${TARGETS.SECONDARY_AI_SCORE}`));
+    console.log(
+      dim(`Targets: grade <= ${TARGETS.GRADE_CEILING} & ai < ${TARGETS.PRIMARY_AI_SCORE}, `) +
+        dim(`or grade <= ${TARGETS.SECONDARY_GRADE_CEILING} & ai < ${TARGETS.SECONDARY_AI_SCORE}; `) +
+        dim(`under ${Math.round(THRESHOLDS.MAX_FRAGMENT_RATIO * 100)}% stub sentences either way`),
+    );
     console.log(bold('\nScore progression'));
   }
 

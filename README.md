@@ -4,17 +4,20 @@ Social media copy review and optimization: score a draft, rewrite it against
 those scores, repeat until it clears the targets.
 
 - **Component 1 — Readability**: Hemingway-style sentence analysis with a
-  Flesch–Kincaid grade level.
-- **Component 2 — AI probability**: lexical diversity + sentence burstiness,
-  synthesized into a 0–100 score.
+  Flesch–Kincaid grade level, plus a check that the sentences are actually
+  sentences.
+- **Component 2 — AI-likeness**: a 0–100 score built from stock phrasing,
+  structural tells, vagueness and rhythm.
 - **Component 3 — Optimization loop**: up to 6 Claude rewrite passes, each fed
-  the previous draft's metrics and flagged sentences.
+  the previous draft's metrics and the exact phrases that were flagged.
 - **Storage**: Supabase (`copies`, `analysis_runs`), written with the service
   role key.
 
-Both scoring engines are pure TypeScript in `lib/metrics.ts` — no LLM calls, no
-network, no dependencies. The same input always yields the same numbers, which
-is what makes the rewrite loop measurable.
+Both scoring engines are pure TypeScript in `lib/metrics.ts` and
+`lib/signals.ts` — no LLM calls, no network, no dependencies. The same input
+always yields the same numbers, which is what makes the rewrite loop
+measurable. The browser build compiles those same files (`lib/engine-bundle.ts`),
+so the page and the CLI cannot disagree about a score.
 
 ## Setup
 
@@ -145,8 +148,8 @@ npm run optimize -- -f draft.txt --max-iterations 3 --json
 Needs `ANTHROPIC_API_KEY` in addition to the Supabase variables.
 
 ```bash
-npm test        # 89 unit tests; includes a parity check between web/index.html
-                # and lib/metrics.ts so the UI and CLI cannot drift
+npm test        # 170 unit tests, including a calibration suite that fails if
+                # the AI score stops separating machine copy from human copy
 npm run typecheck
 ```
 
@@ -175,6 +178,7 @@ reliably misses (`business`, `people`, `every`).
 | --- | --- |
 | **Hard** | more than 14 words, **or** ≥ 1.6 syllables/word (5+ word sentences) |
 | **Very hard** | more than 22 words, **or** ≥ 3 clause boundaries in a sentence of 12+ words |
+| **Too short** | fewer than 5 words, and not the first or last sentence |
 
 Clause boundaries count internal `,` `;` `:` and dashes plus coordinating and
 subordinating conjunctions. A leading `And`/`But` is treated as a stylistic
@@ -182,28 +186,64 @@ opener, not a clause join. The 12-word floor on the multi-clause rule keeps
 deliberate short stacks ("We hire, we train, and we keep drivers.") unflagged.
 Very hard wins over hard; every flag carries a `reasons` string for the UI.
 
-## Component 2 — AI probability
+**Too short** is a defect in its own right, not a mild form of fine. Copy made
+of stubs is unreadable in the opposite direction from copy made of thickets, and
+the loop has to be able to tell them apart — otherwise every pass reads "grade
+too high" and chops further. The first and last sentence are exempt, because
+opening or closing on a short line is a deliberate human move; `fragmentRatio`
+counts every sentence including those, so a piece that is *all* stubs still
+registers as shredded.
 
-**Signal A — lexical diversity (TTR)**: `unique words / total words`,
-case-insensitive. Repetitive vocabulary pushes the score up.
+## Component 2 — AI-likeness
 
-**Signal B — burstiness proxy (σ)**: population standard deviation of
-words-per-sentence. Human copy varies its sentence length; model output tends
-toward a metronome.
-
-**Synthesis**
+Four signals, weighted. Four fifths of the score is *what the copy says and how
+it phrases things*; rhythm is the remaining fifth.
 
 ```
-AI_Score = 100 * [ 0.5 * (1 - TTR) + 0.5 * (1 - min(1, σ / 10)) ]
+AI_Score = 100 * [ 0.35*slop + 0.30*structure + 0.20*vagueness + 0.15*rhythm ]
 ```
 
-σ at or above 10 contributes nothing — past that point sentence rhythm is
-unambiguously human and only the lexical term moves the score.
+**Slop (35%)** — a weighted lexicon of phrases nobody says out loud, in six
+categories: hype verbs (`delve into`, `leverage`, `utilize`), connective tissue
+that fakes an opinion (`this underscores`, `serves as a testament to`), empty
+abstractions (`navigate the complexities`, `ever-changing landscape`,
+`synergies`, `holistic approach`), paragraph-opening transitions (`Moreover`,
+`Furthermore`, `Ultimately` — counted only when they *open* a sentence),
+corporate therapist voice (`lean into`, `culture of accountability`), and
+announcement tics (`thrilled to announce`). Every entry carries a plain-English
+replacement, which is what the rewrite prompt quotes back to the model.
 
-This is a heuristic, not a classifier. It has no ground truth behind it and
-should be read as "how machine-like does this *read*" — useful as a relative
-signal across rewrite iterations of the same copy, not as a verdict on
-authorship.
+**Structure (30%)** — shapes rather than words: forced negation (`not just X,
+but Y`), staccato triads, bold-label-colon bullets, adverb stacking (`quietly
+underscores`), rule-of-three lists, em-dash appositives, and the tidy bow — a
+closing sentence that either opens with a summary phrase or makes a claim with
+no specific in it.
+
+**Vagueness (20%)** — the deeper tell: copy that sounds smart and says nothing.
+Blends the share of sentences carrying an abstract noun and no concrete token at
+all, with how far the copy falls short of a normal density of specifics. Names,
+numbers, dates, times, money and weekdays count as concrete.
+
+**Rhythm (15%)** — coefficient of variation (σ / mean) of sentence length, so it
+is invariant to copy simply being longer or shorter.
+
+**Two deliberate omissions.**
+
+*Type-token ratio is not in the score.* It is still reported as a diagnostic.
+Punishing every reused word pushes a rewriter toward elegant variation — driver
+→ operator → professional behind the wheel — which is itself an AI tell, and it
+penalizes deliberate repetition, which is a human device. Repeated *phrases*
+carry the signal instead, via `repeatedNgrams`.
+
+*Rhythm cannot be bought with the Enter key.* It is measured over
+punctuation-only sentence splits, with lengths clamped up to 3 words first.
+Raw σ over line-split text rewarded pressing Enter and stacking one-word lines,
+neither of which makes copy sound more human.
+
+This is a heuristic, not a classifier, and it has no ground truth behind it. It
+is calibrated against the fixtures in `samples/` — every AI pattern scores above
+55, both human samples score under 10 — and `tests/calibration.test.ts` fails if
+that separation collapses.
 
 ## Component 3 — Optimization loop
 
@@ -215,10 +255,10 @@ for another rewrite.
 
 | | Condition |
 | --- | --- |
-| Primary | grade ≤ 3 **and** AI score < 15 |
-| Secondary | grade ≤ 5 **and** AI score < 20 |
+| Primary | grade ≤ 7 **and** AI score < 25 **and** ≤ 25% stub sentences |
+| Secondary | grade ≤ 8 **and** AI score < 35 **and** ≤ 25% stub sentences |
 | Cap | 6 rewrite passes |
-| Fallback | lowest `grade + AI score` across all iterations |
+| Fallback | lowest `2*gradeOverCeiling + AI + 40*fragmentOverflow` |
 
 Iteration 0 is the original copy, 1–6 are rewrites, so a full run persists up
 to 7 rows against one `copies` record. The loop persists each draft *before*
@@ -226,42 +266,49 @@ checking the exit conditions, so an interrupted run still leaves a complete
 history. It also skips the rewrite call on the final pass — a draft that would
 never be scored can't win the fallback, so generating it is pure spend.
 
-"Grade is 4 or 5" is read as *above the primary grade, up to and including 5* —
-grades are continuous, so `4.7` has to fall somewhere.
+**The readability target is a band, and its floor is enforced on sentence
+completeness rather than on the grade number.** Flesch–Kincaid is
+`0.39*wordsPerSentence + 11.8*syllablesPerWord - 15.59`, so at an ordinary 1.4
+syllables per word a grade-3 target works out to about five words per sentence
+*on average*. That is not a readability goal, it is an instruction to write in
+fragments. The band is 5–7 — roughly 10–16 word sentences in plain words — and
+the prompt aims for it.
 
-**The prompt.** Each pass sends the current draft, its exact scores, the
-hard/very-hard sentence arrays with the reason each was flagged, and a
-diagnosis naming the dominant problem (grade too high / σ too uniform / TTR too
-low). Platform templates live in `lib/prompts.ts` — LinkedIn hooks and line
-breaks, Instagram spacing and emoji discipline, Facebook conversational
-structure. Rewrites come back through structured outputs (`output_config.format`),
-so the copy arrives separated from the model's commentary; a non-JSON response
-falls back to using the raw text rather than failing the run.
+Grade is a blunt instrument at the bottom of its range, though: genuinely good
+social copy built from short, complete, simple sentences scores 2–4, and
+`samples/linkedin-human.txt` is a worked example at 2.3. Failing that copy for
+being "too easy" would push the rewriter to make it *harder* to read to satisfy
+arithmetic. So the ceiling is a pass/fail line on grade, and the floor is
+`fragmentRatio` — the share of sentences under 5 words, capped at 25%. A draft
+made of stubs cannot end the loop however good its other numbers look.
 
-### Two things to know before tuning
+**Guardrails.** Two, both aimed at the loop wandering downhill:
 
-**The primary target demands an extreme shape.** With TTR ≈ 0.95, an AI score
-under 15 needs σ (sentence-length standard deviation) above ~8. Copy that
-actually clears it looks like this:
+1. A pass that scores worse than the one before it is not carried forward. The
+   better draft stays as the working text, and the next prompt is told exactly
+   what the failed attempt broke ("it chopped the copy into stubs, 75% of
+   sentences under 5 words, up from 0%"). Rejected drafts are still persisted.
+2. The run never returns something worse than what it was given. If no rewrite
+   beats the original, the original comes back with `regressed: true`.
 
-```
-Rain.
-Dark.
-Cold.
-He got out and fixed the strap by hand and then drove on to make his window in good time.
-```
+**The prompt.** Each pass sends the current draft, its scores broken into the
+four AI components, and the specific text that was flagged: every lexicon hit
+with its plain-English replacement, every structural pattern with the rule it
+broke, every sentence that says nothing, every stub that needs joining back up,
+and every sentence that is too hard. Blocks are omitted when empty, so the model
+sees a short, targeted list rather than a wall of numbers.
 
-Grade −1.03, AI 11.04 — three one-word sentences against one 20-word sentence.
-That's reachable, and it's recognizably human social copy, but it is a narrow
-target: ordinary well-written prose with 8–12 word sentences lands around AI
-35–45 no matter how good it is. Expect most runs to exhaust the cap and return
-a fallback draft. If that isn't the intent, the σ ceiling (`THRESHOLDS.BURSTINESS_CEILING`)
-is the knob — raising it from 10 makes the burstiness term easier to satisfy.
+That last part is the substantive change from the first version, which sent
+only sentence lengths and two ratios. Given nothing but "sentences average 13.3
+words", the only lever a model has is length — so it shortened, pass after pass,
+and the copy got shredded while the phrasing stayed machine-made. Naming the
+offending phrase is what makes a pass actionable.
 
-**The fallback penalty has no floor.** `grade + AI score` treats a negative
-reading grade as free credit, so a two-word fragment can outrank a genuinely
-good draft. It's implemented as specified; clamp the grade at 0 in
-`penaltyScore()` if that bites.
+Platform templates live in `lib/prompts.ts` — LinkedIn hooks and line breaks,
+Instagram spacing and emoji discipline, Facebook conversational structure.
+Rewrites come back through structured outputs (`output_config.format`), so the
+copy arrives separated from the model's commentary; a non-JSON response falls
+back to using the raw text rather than failing the run.
 
 ## Schema
 
@@ -290,9 +337,17 @@ good draft. It's implemented as specified; clamp the grade at 0 in
 | `very_hard_sentences` | `jsonb` |
 | `created_at` | `timestamptz` |
 
-`sentence_variance` stores **σ**, not σ² — the exact quantity the AI score
-formula consumes, so a stored run can be recomputed from its own columns. σ² is
-still returned by `detectAiProbability()` as `sentenceVariance`.
+`lexical_diversity` and `sentence_variance` are still populated, but neither
+feeds the AI score any more — see Component 2. They are kept because dropping
+them would require a migration against deployed databases for no functional
+gain.
+
+The schema is therefore unchanged, which does mean the four component
+sub-scores and the detector hits are **not** persisted: a stored run records
+*what* a draft scored, not *why*. They are available everywhere else — the CLI,
+the API response and the browser all compute them from `current_text`, which is
+stored. Persisting them would need an additive `jsonb` column and a migration;
+worth doing if you want score history you can explain without recomputing.
 
 RLS is enabled on both tables with no permissive policies: anon and
 authenticated keys get nothing, and the service role bypasses it by design.
@@ -300,20 +355,22 @@ authenticated keys get nothing, and the service role bypasses it by design.
 ## Layout
 
 ```
-lib/metrics.ts                    both scoring engines, dependency-free
+lib/signals.ts                    slop lexicon, structural detectors, concreteness
+lib/metrics.ts                    readability + AI-likeness, dependency-free
 lib/targets.ts                    exit conditions + fallback penalty
 lib/prompts.ts                    system prompt + per-platform templates
-lib/rewriter.ts                   the 6-pass optimization loop
+lib/rewriter.ts                   the 6-pass optimization loop + guardrails
+lib/engine-bundle.ts              compiles lib/ into the browser engine
 lib/supabase.ts                   service-role client + persistence helpers
 scripts/analyze.ts                metrics-only CLI runner
 scripts/serve.ts                  local web server (UI + rewrite API)
-scripts/build-web.ts              wraps the page into public/index.html
+scripts/build-web.ts              builds the engine into public/index.html
 lib/rewrite-endpoint.ts           one rewrite pass, shared by both servers
 api/                              Vercel serverless functions
 scripts/optimize.ts               full optimization loop CLI
 scripts/verify-connection.ts      connection + schema round-trip check
 supabase/migrations/0001_init.sql schema
 tests/                            node:test suites
-samples/                          example copy for a quick smoke test
-web/index.html                    browser UI, self-contained
+samples/                          AI and human fixtures used for calibration
+web/index.html                    browser UI; engine injected at build time
 ```

@@ -42,10 +42,16 @@ export interface RewriteResult {
   notes: string;
   readingLevel: number;
   aiScore: number;
-  lexicalDiversity: number;
-  sentenceStdDev: number;
+  /** Share of sentences under MIN_SENTENCE_WORDS. 0-1. */
+  fragmentRatio: number;
+  /** Number of lexicon phrases still in the draft. */
+  slopHits: number;
+  /** Number of sentences making a claim with nothing behind it. */
+  vagueSentences: number;
   hard: number;
   veryHard: number;
+  /** Stubs that need joining back into full sentences. */
+  short: number;
   outcome: 'primary' | 'secondary' | 'none';
   penalty: number;
 }
@@ -65,10 +71,12 @@ function summarize(text: string, iteration: number, notes: string, copyId: strin
       notes,
       readingLevel: analysis.readability.readingLevel,
       aiScore: analysis.aiDetection.aiScore,
-      lexicalDiversity: analysis.aiDetection.lexicalDiversity,
-      sentenceStdDev: analysis.aiDetection.sentenceStdDev,
+      fragmentRatio: analysis.readability.fragmentRatio,
+      slopHits: analysis.aiDetection.signals.slopHits.length,
+      vagueSentences: analysis.aiDetection.signals.vagueSentences.length,
       hard: analysis.readability.hardSentences.length,
       veryHard: analysis.readability.veryHardSentences.length,
+      short: analysis.readability.shortSentences.length,
       outcome: evaluateTargets(analysis),
       penalty: penaltyScore(analysis),
     } satisfies RewriteResult,

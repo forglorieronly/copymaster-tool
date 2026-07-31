@@ -1,19 +1,22 @@
 #!/usr/bin/env tsx
 /**
- * Build step: wrap web/index.html into a complete document at public/index.html.
+ * Build step: compile the scoring engine into web/index.html and wrap the
+ * result as a complete document at public/index.html.
  *
  * The page is authored as a fragment because the artifact host supplies its own
  * document shell. Static hosts do not, so this adds one.
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+
+import { renderPageFragment } from '../lib/engine-bundle.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 
-const fragment = await readFile(join(root, 'web', 'index.html'), 'utf8');
+const fragment = await renderPageFragment();
 
 const document = `<!doctype html>
 <html lang="en">

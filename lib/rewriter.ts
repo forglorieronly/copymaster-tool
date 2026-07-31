@@ -7,13 +7,24 @@
  * target, or after MAX_ITERATIONS rewrite passes — in which case the draft with
  * the lowest combined penalty is returned.
  *
+ * Two guardrails keep the loop from wandering downhill, which is the failure
+ * mode a metric-driven rewrite falls into naturally:
+ *
+ *   1. A pass that scores worse than the one before it is not carried forward.
+ *      The better draft stays as the working text and the next prompt is told
+ *      what the failed attempt broke, so the model corrects instead of
+ *      compounding.
+ *   2. The run never returns something worse than what it was given. If no
+ *      rewrite beats the original, the original comes back with `regressed`
+ *      set.
+ *
  * The Anthropic client is injected so the loop can be tested without a network
  * call or an API key.
  */
 
 import Anthropic from '@anthropic-ai/sdk';
 
-import { analyzeText, type AnalysisResult } from './metrics.js';
+import { analyzeText, THRESHOLDS, type AnalysisResult } from './metrics.js';
 import { buildRewritePrompt, buildSystemPrompt } from './prompts.js';
 import {
   evaluateTargets,
@@ -66,6 +77,8 @@ export interface OptimizeResult {
   exhausted: boolean;
   /** Number of Claude calls actually made. */
   modelCalls: number;
+  /** True when no rewrite beat the original, so the original was returned. */
+  regressed: boolean;
 }
 
 export interface OptimizeOptions {
@@ -124,8 +137,10 @@ export async function requestRewrite(options: {
   anthropic: Anthropic;
   model: string;
   effort: NonNullable<OptimizeOptions['effort']>;
+  /** Note about a previous attempt that scored worse, fed back to the model. */
+  regressionNote?: string;
 }): Promise<RewriteResponse> {
-  const { analysis, platform, iteration, anthropic, model, effort } = options;
+  const { analysis, platform, iteration, anthropic, model, effort, regressionNote } = options;
 
   const response = await anthropic.messages.create({
     model,
@@ -135,7 +150,12 @@ export async function requestRewrite(options: {
       effort,
       format: { type: 'json_schema', schema: REWRITE_SCHEMA },
     },
-    messages: [{ role: 'user', content: buildRewritePrompt(analysis, platform, iteration) }],
+    messages: [
+      {
+        role: 'user',
+        content: buildRewritePrompt(analysis, platform, iteration, regressionNote),
+      },
+    ],
   });
 
   if (response.stop_reason === 'refusal') {
@@ -206,6 +226,10 @@ export async function optimizeCopy(options: OptimizeOptions): Promise<OptimizeRe
   let modelCalls = 0;
   let notes: string | undefined;
 
+  /** The best draft so far, and the note to carry into the next prompt. */
+  let bestSoFar: RewriteIteration | null = null;
+  let regressionNote: string | undefined;
+
   for (let iteration = 0; iteration <= maxIterations; iteration += 1) {
     // 1. Analyze the current draft.
     const analysis = analyzeText(currentText);
@@ -218,7 +242,9 @@ export async function optimizeCopy(options: OptimizeOptions): Promise<OptimizeRe
       notes,
     };
 
-    // 2. Persist it.
+    // 2. Persist it. Every analyzed draft is stored, including ones the
+    //    regression guard rejects — an interrupted run still leaves the full
+    //    history, and a rejected pass is exactly what you want to inspect.
     if (persist && supabase) {
       if (copyId === null) {
         const copy = await insertCopy(trimmed, platform, supabase);
@@ -240,27 +266,42 @@ export async function optimizeCopy(options: OptimizeOptions): Promise<OptimizeRe
         outcome: record.outcome,
         exhausted: false,
         modelCalls,
+        regressed: false,
       };
+    }
+
+    // 4. Regression guard: only carry a draft forward if it improved on the
+    //    best one so far. Otherwise keep the better text and tell the next pass
+    //    what the failed attempt broke.
+    if (bestSoFar === null || record.penalty < bestSoFar.penalty) {
+      bestSoFar = record;
+      regressionNote = undefined;
+    } else {
+      regressionNote = describeRegression(bestSoFar, record);
+      currentText = bestSoFar.text;
     }
 
     // Budget spent — stop before making a call whose draft we would never score.
     if (iteration === maxIterations) break;
 
-    // 4. Rewrite.
+    // 5. Rewrite, working from whichever draft is currently best.
     const rewrite = await requestRewrite({
-      analysis,
+      analysis: bestSoFar.analysis,
       platform,
       iteration: iteration + 1,
       anthropic,
       model,
       effort,
+      regressionNote,
     });
     modelCalls += 1;
     currentText = rewrite.rewritten_copy;
     notes = rewrite.notes;
   }
 
-  // 5. Nothing met a target: return the draft with the lowest combined penalty.
+  // 6. Nothing met a target: return the draft with the lowest penalty. Ties go
+  //    to the earlier iteration, so a rewrite has to actually improve on the
+  //    original to replace it.
   const best = iterations.reduce((a, b) => (b.penalty < a.penalty ? b : a));
 
   return {
@@ -268,8 +309,49 @@ export async function optimizeCopy(options: OptimizeOptions): Promise<OptimizeRe
     copyId,
     iterations,
     best,
-    outcome: 'none',
+    outcome: best.outcome,
     exhausted: true,
     modelCalls,
+    regressed: best.iteration === 0 && iterations.length > 1,
   };
+}
+
+/**
+ * Explain a failed pass to the next one.
+ *
+ * Naming the specific thing that got worse is what makes the next attempt a
+ * correction rather than another roll of the dice — the common case is a pass
+ * that chopped sentences into stubs chasing the reading grade.
+ */
+function describeRegression(best: RewriteIteration, failed: RewriteIteration): string {
+  const reasons: string[] = [];
+  const b = best.analysis;
+  const f = failed.analysis;
+
+  if (f.readability.fragmentRatio > b.readability.fragmentRatio) {
+    reasons.push(
+      `it chopped the copy into stubs (${Math.round(f.readability.fragmentRatio * 100)}% of ` +
+        `sentences under ${THRESHOLDS.MIN_SENTENCE_WORDS} words, up from ` +
+        `${Math.round(b.readability.fragmentRatio * 100)}%)`,
+    );
+  }
+  if (f.aiDetection.aiScore > b.aiDetection.aiScore) {
+    reasons.push(
+      `the AI score rose from ${b.aiDetection.aiScore.toFixed(1)} to ${f.aiDetection.aiScore.toFixed(1)}`,
+    );
+  }
+  if (f.readability.readingLevel > b.readability.readingLevel + 1) {
+    reasons.push(
+      `the reading grade rose from ${b.readability.readingLevel.toFixed(1)} to ` +
+        `${f.readability.readingLevel.toFixed(1)}`,
+    );
+  }
+
+  const why = reasons.length > 0 ? reasons.join(', and ') : 'it scored worse overall';
+
+  return `
+PREVIOUS ATTEMPT MADE IT WORSE — it has been discarded and you are working from
+the better draft below again. What went wrong: ${why}.
+Do not repeat that change. In particular, do not shorten by breaking sentences apart.
+`.trim();
 }

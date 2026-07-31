@@ -290,6 +290,13 @@
     box-shadow: inset 0 -1px 0 var(--very-hard);
   }
 
+  /* A stub is the opposite defect from a hard sentence, so it reads differently:
+     underlined rather than filled, because nothing here is hard to understand. */
+  #marks mark.short {
+    background: transparent;
+    box-shadow: inset 0 -1px 0 var(--accent);
+  }
+
   #input {
     position: relative;
     display: block;
@@ -427,6 +434,14 @@
     color: var(--ink-muted);
   }
 
+  /* The share each component contributes to the AI score. */
+  .signal-name em {
+    font-style: normal;
+    color: var(--ink-faint);
+    margin-left: 4px;
+  }
+
+  /* A full bar is bad news here, so it warms up as it fills. */
   .track {
     height: 5px;
     background: var(--surface-2);
@@ -439,13 +454,74 @@
     height: 100%;
     background: var(--accent);
     border-radius: 3px;
-    transition: width 0.25s ease;
+    transition: width 0.25s ease, background 0.25s ease;
   }
+
+  .fill.warm { background: var(--hard); }
+  .fill.hot { background: var(--very-hard); }
 
   .signal-hint {
     font-size: 0.75rem;
     color: var(--ink-faint);
     margin-top: 5px;
+  }
+
+  /* Findings ----------------------------------------------------------- */
+  .findings {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .findings-title {
+    font-family: var(--font-display);
+    font-size: 0.6875rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin: 0 0 10px;
+  }
+
+  .findings-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .finding {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 8px;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border-left: 2px solid var(--very-hard);
+    border-radius: 2px;
+    font-size: 0.8125rem;
+  }
+
+  .finding-tag {
+    grid-row: 1 / span 2;
+    align-self: start;
+    font-family: var(--font-display);
+    font-size: 0.625rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--very-hard);
+    padding-top: 2px;
+    white-space: nowrap;
+  }
+
+  .finding-text {
+    color: var(--ink);
+  }
+
+  .finding-note {
+    color: var(--ink-muted);
+    font-size: 0.75rem;
   }
 
   /* Counts ------------------------------------------------------------- */
@@ -505,6 +581,7 @@
 
   .bar.hard { background: var(--hard); }
   .bar.very { background: var(--very-hard); }
+  .bar.short { background: var(--accent); }
 
   .rule {
     position: absolute;
@@ -554,6 +631,7 @@
   .sentence-item:hover { background: var(--surface-2); }
   .sentence-item.hard { border-left-color: var(--hard); }
   .sentence-item.very { border-left-color: var(--very-hard); }
+  .sentence-item.short { border-left-color: var(--accent); }
 
   .sentence-index {
     font-family: var(--font-display);
@@ -826,20 +904,41 @@
         <div class="signals">
           <div>
             <div class="signal-head">
-              <span class="signal-name">Lexical diversity (TTR)</span>
-              <span id="ttr-value">—</span>
+              <span class="signal-name">Phrasing <em>35%</em></span>
+              <span id="slop-value">—</span>
             </div>
-            <div class="track"><div class="fill" id="ttr-bar" style="width:0"></div></div>
-            <p class="signal-hint" id="ttr-hint"></p>
+            <div class="track"><div class="fill" id="slop-bar" style="width:0"></div></div>
+            <p class="signal-hint" id="slop-hint"></p>
           </div>
           <div>
             <div class="signal-head">
-              <span class="signal-name">Sentence variance (&sigma;)</span>
-              <span id="sigma-value">—</span>
+              <span class="signal-name">Structure <em>30%</em></span>
+              <span id="structure-value">—</span>
             </div>
-            <div class="track"><div class="fill" id="sigma-bar" style="width:0"></div></div>
-            <p class="signal-hint" id="sigma-hint"></p>
+            <div class="track"><div class="fill" id="structure-bar" style="width:0"></div></div>
+            <p class="signal-hint" id="structure-hint"></p>
           </div>
+          <div>
+            <div class="signal-head">
+              <span class="signal-name">Vagueness <em>20%</em></span>
+              <span id="vague-value">—</span>
+            </div>
+            <div class="track"><div class="fill" id="vague-bar" style="width:0"></div></div>
+            <p class="signal-hint" id="vague-hint"></p>
+          </div>
+          <div>
+            <div class="signal-head">
+              <span class="signal-name">Rhythm <em>15%</em></span>
+              <span id="rhythm-value">—</span>
+            </div>
+            <div class="track"><div class="fill" id="rhythm-bar" style="width:0"></div></div>
+            <p class="signal-hint" id="rhythm-hint"></p>
+          </div>
+        </div>
+
+        <div class="findings" id="findings" hidden>
+          <h3 class="findings-title">What gives it away</h3>
+          <ul class="findings-list" id="findings-list"></ul>
         </div>
 
         <div class="counts">
@@ -918,17 +1017,24 @@
         Flesch–Kincaid:
         <code>0.39 &times; (words/sentences) + 11.8 &times; (syllables/words) &minus; 15.59</code>
       </p>
-      <p>Target for social copy is 3 or below. Above 9 and most readers skim past it.</p>
+      <p>
+        Aim for 5&ndash;7 &mdash; full sentences of about 10&ndash;16 plain words.
+        Above 9 most readers skim past it. A <em>lower</em> grade is only good
+        news when it was won with short sentences rather than with stubs, so the
+        floor here is the stub count, not the number.
+      </p>
     </div>
     <div>
       <h3>AI signal</h3>
       <p>
-        <code>100 &times; [0.5(1&minus;TTR) + 0.5(1&minus;min(1, &sigma;/10))]</code>
+        <code>100 &times; [0.35 slop + 0.30 structure + 0.20 vagueness + 0.15 rhythm]</code>
       </p>
       <p>
-        Repetitive vocabulary and metronomic sentence length both push it up.
-        Note that uniformly <em>short</em> sentences score as badly as uniformly
-        long ones — &sigma; measures spread, not brevity.
+        Four fifths of it is what the copy says and how it phrases things: stock
+        phrases nobody says out loud, shapes like "not X, but Y" and the tidy bow
+        ending, and claims with no name, number or date behind them. Rhythm is
+        the last fifth &mdash; it is the weakest of the four signals, and the
+        easiest to game.
       </p>
     </div>
     <div>
@@ -943,264 +1049,18 @@
 </div>
 
 <script>
-  /* =====================================================================
-     Metrics engine — a direct port of lib/metrics.ts.
-     Kept byte-for-byte equivalent in behaviour so the page and the CLI
-     never disagree about a score.
-     ===================================================================== */
-
-  var THRESHOLDS = {
-    HARD_WORDS: 14,
-    VERY_HARD_WORDS: 22,
-    HARD_SYLLABLES_PER_WORD: 1.6,
-    VERY_HARD_CLAUSE_MARKERS: 3,
-    VERY_HARD_CLAUSE_MIN_WORDS: 12,
-    BURSTINESS_CEILING: 10,
-  };
-
-  var ABBREVIATIONS = new Set([
-    'mr','mrs','ms','dr','prof','sr','jr','st','mt',
-    'inc','ltd','llc','co','corp','dept','est',
-    'e.g','i.e','etc','vs','approx','no','fig',
-    'jan','feb','mar','apr','jun','jul','aug','sep','sept','oct','nov','dec',
-    'a.m','p.m','u.s','u.k',
-  ]);
-
-  var WORD_RE = /[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*/g;
-
-  function tokenizeWords(text) {
-    return text.match(WORD_RE) || [];
-  }
-
-  function isAbbreviationBoundary(text, buffer, periodIndex) {
-    var next = text[periodIndex + 1];
-    var prev = text[periodIndex - 1];
-    if (prev && next && /\d/.test(prev) && /\d/.test(next)) return true;
-    var tail = buffer.replace(/[.!?…"'’”)\]]+$/, '');
-    var parts = tail.split(/[\s(\[]/);
-    var lastToken = parts.length ? parts[parts.length - 1] : '';
-    if (/^[A-Za-z]$/.test(lastToken)) return true;
-    return ABBREVIATIONS.has(lastToken.toLowerCase());
-  }
-
-  function splitSentences(text) {
-    var normalized = text.replace(/\r\n?/g, '\n');
-    var sentences = [];
-    var buffer = '';
-
-    function push() {
-      var trimmed = buffer.trim();
-      if (trimmed && tokenizeWords(trimmed).length > 0) sentences.push(trimmed);
-      buffer = '';
-    }
-
-    for (var i = 0; i < normalized.length; i += 1) {
-      var char = normalized[i];
-      buffer += char;
-
-      if (char === '\n') { push(); continue; }
-      if (char !== '.' && char !== '!' && char !== '?' && char !== '…') continue;
-
-      while (i + 1 < normalized.length && /[.!?…]/.test(normalized[i + 1])) {
-        i += 1;
-        buffer += normalized[i];
-      }
-      while (i + 1 < normalized.length && /["'’”)\]]/.test(normalized[i + 1])) {
-        i += 1;
-        buffer += normalized[i];
-      }
-
-      if (char === '.' && isAbbreviationBoundary(normalized, buffer, i)) continue;
-      push();
-    }
-
-    push();
-    return sentences;
-  }
-
-  var SYLLABLE_OVERRIDES = {
-    business: 2, every: 2, everyone: 3, everything: 3, different: 3,
-    people: 2, simple: 2, little: 2, area: 3, idea: 3, real: 1, really: 2,
-    being: 2, doing: 2, going: 2, science: 2, quiet: 2, poem: 2,
-    hour: 1, our: 1, your: 1, sure: 1, once: 1, one: 1, some: 1, come: 1,
-    because: 2, create: 2, creates: 2, creating: 3, unique: 2, average: 3,
-  };
-
-  function countSyllables(word) {
-    var w = word.toLowerCase().replace(/[^a-z]/g, '');
-    if (!w) return 0;
-    if (Object.prototype.hasOwnProperty.call(SYLLABLE_OVERRIDES, w)) {
-      return SYLLABLE_OVERRIDES[w];
-    }
-    if (w.length <= 3) return 1;
-
-    var working = w;
-    working = working.replace(/(?:[^sxzcgh]es|[^td]ed)$/, function (m) {
-      return m.slice(0, -2);
-    });
-    working = working.replace(/([^aeiouy])e$/, '$1');
-    working = working.replace(/^y/, '');
-
-    var groups = working.match(/[aeiouy]+/g) || [];
-    var count = groups.length;
-    if (/[^aeiouy]les?$/.test(w)) count += 1;
-    return Math.max(1, count);
-  }
-
-  var CLAUSE_CONJUNCTIONS = new Set([
-    'and','but','or','nor','yet','so',
-    'because','although','though','while','whereas','since','unless',
-    'until','whether','if','that','which','who','whom','whose','when',
-    'where','after','before','once','whenever','wherever',
-  ]);
-
-  function countClauseMarkers(sentence) {
-    var body = sentence.replace(/[.!?…]+$/, '');
-    var punctuation = (body.match(/[,;:]|—|–|\s-\s/g) || []).length;
-    var words = tokenizeWords(body).slice(1);
-    var conjunctions = words.filter(function (w) {
-      return CLAUSE_CONJUNCTIONS.has(w.toLowerCase());
-    }).length;
-    return punctuation + conjunctions;
-  }
-
-  function round(value, decimals) {
-    if (!isFinite(value)) return 0;
-    var factor = Math.pow(10, decimals);
-    return Math.round(value * factor) / factor;
-  }
-
-  function analyzeSentence(sentence, index) {
-    var words = tokenizeWords(sentence);
-    var wordCount = words.length;
-    var syllableCount = words.reduce(function (sum, w) {
-      return sum + countSyllables(w);
-    }, 0);
-    var syllablesPerWord = wordCount > 0 ? syllableCount / wordCount : 0;
-    var clauseMarkers = countClauseMarkers(sentence);
-
-    var reasons = [];
-    var hardness = 'ok';
-
-    if (wordCount > THRESHOLDS.VERY_HARD_WORDS) {
-      hardness = 'very_hard';
-      reasons.push(wordCount + ' words (> ' + THRESHOLDS.VERY_HARD_WORDS + ')');
-    } else if (
-      clauseMarkers >= THRESHOLDS.VERY_HARD_CLAUSE_MARKERS &&
-      wordCount >= THRESHOLDS.VERY_HARD_CLAUSE_MIN_WORDS
-    ) {
-      hardness = 'very_hard';
-      reasons.push(clauseMarkers + ' clause boundaries in a ' + wordCount + '-word sentence');
-    } else if (wordCount > THRESHOLDS.HARD_WORDS) {
-      hardness = 'hard';
-      reasons.push(wordCount + ' words (> ' + THRESHOLDS.HARD_WORDS + ')');
-    } else if (syllablesPerWord >= THRESHOLDS.HARD_SYLLABLES_PER_WORD && wordCount >= 5) {
-      hardness = 'hard';
-      reasons.push(
-        syllablesPerWord.toFixed(2) + ' syllables per word (>= ' +
-        THRESHOLDS.HARD_SYLLABLES_PER_WORD + ')'
-      );
-    }
-
-    if (
-      hardness !== 'ok' &&
-      syllablesPerWord >= THRESHOLDS.HARD_SYLLABLES_PER_WORD &&
-      !reasons.some(function (r) { return r.indexOf('syllables per word') !== -1; })
-    ) {
-      reasons.push(syllablesPerWord.toFixed(2) + ' syllables per word');
-    }
-
-    return {
-      index: index,
-      text: sentence,
-      wordCount: wordCount,
-      syllableCount: syllableCount,
-      syllablesPerWord: round(syllablesPerWord, 4),
-      clauseMarkers: clauseMarkers,
-      hardness: hardness,
-      reasons: reasons,
-    };
-  }
-
-  function analyzeReadability(text) {
-    var sentences = splitSentences(text);
-    var sentenceStats = sentences.map(analyzeSentence);
-
-    var words = sentenceStats.reduce(function (s, x) { return s + x.wordCount; }, 0);
-    var syllables = sentenceStats.reduce(function (s, x) { return s + x.syllableCount; }, 0);
-    var sentenceCount = sentenceStats.length;
-
-    var wordsPerSentence = sentenceCount > 0 ? words / sentenceCount : 0;
-    var syllablesPerWord = words > 0 ? syllables / words : 0;
-
-    var readingLevel =
-      sentenceCount === 0 || words === 0
-        ? 0
-        : 0.39 * wordsPerSentence + 11.8 * syllablesPerWord - 15.59;
-
-    return {
-      words: words,
-      sentences: sentenceCount,
-      syllables: syllables,
-      wordsPerSentence: round(wordsPerSentence, 4),
-      syllablesPerWord: round(syllablesPerWord, 4),
-      readingLevel: round(readingLevel, 2),
-      sentenceStats: sentenceStats,
-      hardSentences: sentenceStats.filter(function (s) { return s.hardness === 'hard'; }),
-      veryHardSentences: sentenceStats.filter(function (s) { return s.hardness === 'very_hard'; }),
-    };
-  }
-
-  function typeTokenRatio(text) {
-    var words = tokenizeWords(text).map(function (w) { return w.toLowerCase(); });
-    if (words.length === 0) return 0;
-    return new Set(words).size / words.length;
-  }
-
-  function standardDeviation(values) {
-    if (values.length === 0) return 0;
-    var mean = values.reduce(function (a, b) { return a + b; }, 0) / values.length;
-    var variance = values.reduce(function (sum, v) {
-      return sum + Math.pow(v - mean, 2);
-    }, 0) / values.length;
-    return Math.sqrt(variance);
-  }
-
-  function detectAiProbability(text) {
-    var sentences = splitSentences(text);
-    var wordsPerSentence = sentences.map(function (s) { return tokenizeWords(s).length; });
-
-    var lexicalDiversity = typeTokenRatio(text);
-    var stdDev = standardDeviation(wordsPerSentence);
-
-    var aiScore =
-      100 *
-      (0.5 * (1 - lexicalDiversity) +
-        0.5 * (1 - Math.min(1, stdDev / THRESHOLDS.BURSTINESS_CEILING)));
-
-    return {
-      lexicalDiversity: round(lexicalDiversity, 4),
-      sentenceStdDev: round(stdDev, 4),
-      sentenceVariance: round(Math.pow(stdDev, 2), 4),
-      wordsPerSentence: wordsPerSentence,
-      aiScore: round(Math.min(100, Math.max(0, aiScore)), 2),
-    };
-  }
-
-  function analyzeText(text) {
-    return {
-      text: text,
-      readability: analyzeReadability(text),
-      aiDetection: detectAiProbability(text),
-    };
-  }
-
-  /* Exposed so the port can be diffed against the TypeScript engine. */
-  window.CopyMasterMetrics = { analyzeText: analyzeText, THRESHOLDS: THRESHOLDS };
+/* @ENGINE@ */
 
   /* =====================================================================
      UI
      ===================================================================== */
+
+  /* The engine above is an IIFE; pull what the UI needs into this scope. */
+  var analyzeText = window.CopyMasterMetrics.analyzeText;
+  var evaluateTargets = window.CopyMasterMetrics.evaluateTargets;
+  var penaltyScore = window.CopyMasterMetrics.penaltyScore;
+  var THRESHOLDS = window.CopyMasterMetrics.THRESHOLDS;
+  var TARGETS = window.CopyMasterMetrics.TARGETS;
 
   var PLATFORMS = {
     linkedin: { name: 'LinkedIn', limit: 3000, cutoff: 210, cutoffLabel: 'before "see more"' },
@@ -1241,6 +1101,16 @@
     return spans;
   }
 
+  /* Hardness to CSS class. A stub gets its own colour: it is a defect in the
+     opposite direction from a hard sentence, and conflating the two is how the
+     old tool ended up rewarding shredded copy. */
+  function markClass(hardness) {
+    if (hardness === 'very_hard') return 'very';
+    if (hardness === 'too_short') return 'short';
+    if (hardness === 'hard') return 'hard';
+    return '';
+  }
+
   function renderMarks(text, stats) {
     var spans = locate(text, stats).filter(function (s) { return s.hardness !== 'ok'; });
     var html = '';
@@ -1248,7 +1118,7 @@
     spans.forEach(function (s) {
       html += escapeHtml(text.slice(cursor, s.start));
       html +=
-        '<mark class="' + (s.hardness === 'very_hard' ? 'very' : '') + '">' +
+        '<mark class="' + markClass(s.hardness) + '">' +
         escapeHtml(text.slice(s.start, s.end)) +
         '</mark>';
       cursor = s.end;
@@ -1258,25 +1128,88 @@
     marks.innerHTML = html + '\n';
   }
 
-  function gradeVerdict(g) {
-    if (g <= 3) return ['good', 'On target for social'];
-    if (g <= 5) return ['good', 'Acceptable — secondary target'];
-    if (g <= 9) return ['warn', 'Readable, but tighten it'];
+  /* The grade verdict reads fragmentRatio too: a very low grade is only good
+     news when it was won with short *sentences* rather than with stubs. */
+  function gradeVerdict(g, fragmentRatio) {
+    if (fragmentRatio > THRESHOLDS.MAX_FRAGMENT_RATIO) {
+      return ['bad', 'Too choppy — these are stubs, not sentences'];
+    }
+    if (g <= TARGETS.GRADE_CEILING) return ['good', 'Plain English'];
+    if (g <= TARGETS.SECONDARY_GRADE_CEILING) return ['good', 'Acceptable — secondary target'];
     if (g <= 12) return ['warn', 'Heavy for a feed'];
     return ['bad', 'Rewrite recommended'];
   }
 
   function aiVerdict(a) {
-    if (a < 15) return ['good', 'Reads human'];
-    if (a < 20) return ['good', 'Acceptable — secondary target'];
-    if (a < 40) return ['warn', 'Mixed signals'];
+    if (a < TARGETS.PRIMARY_AI_SCORE) return ['good', 'Reads human'];
+    if (a < TARGETS.SECONDARY_AI_SCORE) return ['good', 'Acceptable — secondary target'];
     if (a < 60) return ['warn', 'Leaning machine-like'];
     return ['bad', 'Strongly machine-like'];
+  }
+
+  /* One list of everything the detectors flagged, worst first. */
+  function renderFindings(ai, shortSentences) {
+    var box = document.getElementById('findings');
+    var list = document.getElementById('findings-list');
+    var items = [];
+
+    ai.signals.slopHits.forEach(function (h) {
+      items.push({ weight: h.weight + 1, tag: 'phrase', text: h.text, note: h.suggestion });
+    });
+    ai.signals.patternHits.forEach(function (h) {
+      items.push({
+        weight: h.weight + 1,
+        tag: h.kind.replace(/_/g, ' '),
+        text: h.text,
+        note: h.suggestion,
+      });
+    });
+    ai.signals.vagueSentences.forEach(function (v) {
+      items.push({
+        weight: 2,
+        tag: 'says nothing',
+        text: v.text,
+        note: 'add a name, a number or a date — or cut the claim',
+      });
+    });
+    shortSentences.forEach(function (s) {
+      items.push({
+        weight: 2,
+        tag: 'stub',
+        text: s.text,
+        note: 'join this back into a full sentence',
+      });
+    });
+
+    items.sort(function (a, b) { return b.weight - a.weight; });
+    list.innerHTML = '';
+
+    items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = 'finding';
+      li.innerHTML =
+        '<span class="finding-tag">' + escapeHtml(item.tag) + '</span>' +
+        '<span class="finding-text">' + escapeHtml(item.text) + '</span>' +
+        '<span class="finding-note">' + escapeHtml(item.note) + '</span>';
+      list.appendChild(li);
+    });
+
+    box.hidden = items.length === 0;
   }
 
   function setPill(el, cls, label) {
     el.className = 'pill ' + cls;
     el.textContent = label;
+  }
+
+  /* A component bar reads 0% when clean and 100% when saturated, so unlike a
+     normal progress bar a full one is the bad outcome — it warms as it fills. */
+  function setSignal(id, value, hint) {
+    var bar = document.getElementById(id + '-bar');
+    document.getElementById(id + '-value').textContent = Math.round(value * 100) + '%';
+    bar.style.width = value * 100 + '%';
+    bar.className = 'fill' + (value >= 0.66 ? ' hot' : value >= 0.33 ? ' warm' : '');
+    document.getElementById(id + '-hint').textContent = hint;
   }
 
   function renderBars(stats) {
@@ -1292,7 +1225,7 @@
     stats.forEach(function (s) {
       var bar = document.createElement('div');
       bar.className =
-        'bar' + (s.hardness === 'hard' ? ' hard' : s.hardness === 'very_hard' ? ' very' : '');
+        'bar' + (s.hardness === 'ok' ? '' : ' ' + markClass(s.hardness));
       bar.style.height = Math.max(2, (s.wordCount / max) * 100) + '%';
       bar.title = s.wordCount + ' words';
       barsEl.appendChild(bar);
@@ -1320,7 +1253,7 @@
     flagged.forEach(function (s) {
       var item = document.createElement('button');
       item.type = 'button';
-      item.className = 'sentence-item ' + (s.hardness === 'very_hard' ? 'very' : 'hard');
+      item.className = 'sentence-item ' + markClass(s.hardness);
       item.innerHTML =
         '<span class="sentence-index">' + String(s.index + 1).padStart(2, '0') + '</span>' +
         '<span><p class="sentence-text">' + escapeHtml(s.text) + '</p>' +
@@ -1346,33 +1279,41 @@
     document.getElementById('grade').textContent = text.trim() ? r.readingLevel.toFixed(1) : '—';
     document.getElementById('ai').textContent = text.trim() ? ai.aiScore.toFixed(0) : '—';
 
-    var gv = gradeVerdict(r.readingLevel);
+    var gv = gradeVerdict(r.readingLevel, r.fragmentRatio);
     var av = aiVerdict(ai.aiScore);
-    document.getElementById('grade-note').textContent = 'Target 3 or below';
-    document.getElementById('ai-note').textContent = 'Target under 15';
+    document.getElementById('grade-note').textContent =
+      'Target ' + TARGETS.GRADE_FLOOR + '–' + TARGETS.GRADE_CEILING + ', in full sentences';
+    document.getElementById('ai-note').textContent = 'Target under ' + TARGETS.PRIMARY_AI_SCORE;
     setPill(document.getElementById('grade-pill'), gv[0], gv[1]);
     setPill(document.getElementById('ai-pill'), av[0], av[1]);
 
-    document.getElementById('ttr-value').textContent = ai.lexicalDiversity.toFixed(3);
-    document.getElementById('ttr-bar').style.width = ai.lexicalDiversity * 100 + '%';
-    document.getElementById('ttr-hint').textContent =
-      ai.lexicalDiversity >= 0.85
-        ? 'Vocabulary is varied.'
-        : 'Words repeat. Each repeat pushes the AI signal up.';
+    /* Each bar shows how much of its component is being spent. Full is bad. */
+    var c = ai.components;
+    var n = ai.signals.slopHits.length;
+    setSignal('slop', c.slop,
+      n === 0 ? 'No stock AI phrases found.' : n + ' phrase' + (n === 1 ? '' : 's') + ' nobody says out loud.');
 
-    var sigmaPct = Math.min(1, ai.sentenceStdDev / THRESHOLDS.BURSTINESS_CEILING) * 100;
-    document.getElementById('sigma-value').textContent = ai.sentenceStdDev.toFixed(2);
-    document.getElementById('sigma-bar').style.width = sigmaPct + '%';
-    document.getElementById('sigma-hint').textContent =
-      ai.sentenceStdDev >= THRESHOLDS.BURSTINESS_CEILING
-        ? 'Rhythm is fully human by this measure — it maxes out at 10.'
-        : 'Mix 2–3 word sentences with 8–12 word ones to raise this.';
+    var p = ai.signals.patternHits.length;
+    setSignal('structure', c.structure,
+      p === 0 ? 'No AI sentence shapes found.' : p + ' AI shape' + (p === 1 ? '' : 's') + ' — forced negation, tidy bows, bold-colon bullets.');
+
+    setSignal('vague', c.vagueness,
+      ai.signals.concreteDensity.toFixed(1) + ' specifics per 100 words. ' +
+      (ai.signals.vagueSentences.length === 0
+        ? 'Every sentence carries something.'
+        : ai.signals.vagueSentences.length + ' sentence(s) say nothing.'));
+
+    setSignal('rhythm', c.rhythm,
+      c.rhythm > 0.8
+        ? 'Every sentence is about the same length.'
+        : 'Sentence length varies naturally.');
 
     document.getElementById('c-words').textContent = r.words;
     document.getElementById('c-sentences').textContent = r.sentences;
     document.getElementById('c-wps').textContent = r.wordsPerSentence.toFixed(1);
     document.getElementById('c-spw').textContent = r.syllablesPerWord.toFixed(2);
 
+    renderFindings(ai, r.shortSentences);
     renderBars(r.sentenceStats);
     renderSentences(r.sentenceStats);
 
@@ -1425,15 +1366,6 @@
   var running = false;
   var passTexts = {};
 
-  /* Same exit conditions as lib/targets.ts. */
-  function verdictFor(result) {
-    var grade = result.readability.readingLevel;
-    var ai = result.aiDetection.aiScore;
-    if (grade <= 3 && ai < 15) return 'primary';
-    if (grade <= 5 && ai < 20) return 'secondary';
-    return 'none';
-  }
-
   function setStatus(message, isError) {
     improveStatus.classList.remove('hidden');
     improveStatus.className = 'improve-status' + (isError ? ' error' : '');
@@ -1455,7 +1387,8 @@
       '<span class="pass-scores">' +
       '<span>grade <b>' + ev.readingLevel.toFixed(1) + '</b></span>' +
       '<span>ai <b>' + ev.aiScore.toFixed(0) + '</b></span>' +
-      '<span>hard <b>' + (ev.hard + ev.veryHard) + '</b></span>' +
+      '<span>slop <b>' + (ev.slopHits || 0) + '</b></span>' +
+      '<span>stubs <b>' + Math.round((ev.fragmentRatio || 0) * 100) + '%</b></span>' +
       '</span>' +
       '<span class="pass-apply">Use this</span>';
 
@@ -1505,10 +1438,12 @@
         text: text,
         readingLevel: current.readability.readingLevel,
         aiScore: current.aiDetection.aiScore,
+        fragmentRatio: current.readability.fragmentRatio,
+        slopHits: current.aiDetection.signals.slopHits.length,
         hard: current.readability.hardSentences.length,
         veryHard: current.readability.veryHardSentences.length,
-        outcome: verdictFor(current),
-        penalty: current.readability.readingLevel + current.aiDetection.aiScore,
+        outcome: evaluateTargets(current),
+        penalty: penaltyScore(current),
       };
       addPass(first);
       passes.push(first);

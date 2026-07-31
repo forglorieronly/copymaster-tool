@@ -15,19 +15,15 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
 import process from 'node:process';
 import 'dotenv/config';
 
 import { handleRewrite, type RewriteRequestBody } from '../lib/rewrite-endpoint.js';
+import { renderPageFragment } from '../lib/engine-bundle.js';
 import { DEFAULT_MODEL } from '../lib/rewriter.js';
 import { TARGETS } from '../lib/targets.js';
 import { hasSupabaseCredentials } from '../lib/supabase.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const PAGE = join(here, '..', 'web', 'index.html');
 const PORT = Number(process.env.PORT ?? 3000);
 
 /** The page is a fragment — the artifact host supplies the document shell. */
@@ -91,7 +87,8 @@ const server = createServer((req, res) => {
   const url = req.url ?? '/';
 
   if (req.method === 'GET' && (url === '/' || url.startsWith('/?'))) {
-    readFile(PAGE, 'utf8')
+    // Compiled per request so editing lib/*.ts shows up on refresh.
+    renderPageFragment()
       .then((body) => {
         const html = wrapPage(body);
         res.writeHead(200, {
